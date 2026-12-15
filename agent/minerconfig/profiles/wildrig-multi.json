@@ -1,0 +1,20 @@
+{
+  "id": "wildrig-multi",
+  "display_name": "WildRig Multi",
+  "invocation": "cli_args",
+  "args_template": [
+    "--algo", "{{.Algo}}",
+    "--url", "{{.PoolURL}}",
+    "--user", "{{.Wallet.Primary}}{{if .Wallet.Secondary}}@nock={{.Wallet.Secondary}}{{end}}",
+    "--worker", "{{.Worker}}"
+  ],
+  "update": {
+    "source": "github_releases",
+    "repo": "andru-kun/wildrig-multi",
+    "asset_pattern": {
+      "linux": "wildrig-multi-linux-{version}.tar.gz",
+      "windows": "wildrig-multi-windows-{version}.zip",
+      "hiveos": "wildrig-multi-hiveos-{version}.tar.gz"
+    }
+  }
+}

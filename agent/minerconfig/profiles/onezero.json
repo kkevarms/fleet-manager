@@ -1,0 +1,14 @@
+{
+  "id": "onezero",
+  "display_name": "OneZeroMiner",
+  "invocation": "cli_args",
+  "args_template": [
+    "-a", "{{.Algo}}",
+    "-w", "{{.Wallet.Primary}}",
+    "--worker", "{{.Worker}}",
+    "-o", "{{.PoolURL}}"
+  ],
+  "update": {
+    "source": "manual"
+  }
+}

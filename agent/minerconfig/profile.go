@@ -1,0 +1,170 @@
+// Miner behavior lives as data (a MinerProfile), not as a Go switch case, so
+// a miner we don't know yet — a user's own build, or one off some coin's
+// GitHub — is supported by writing/uploading a profile, not by shipping new
+// agent code.
+package minerconfig
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+)
+
+type UpdateSource struct {
+	Source string `json:"source"` // "github_releases" | "manual"
+	Repo   string `json:"repo,omitempty"` // "owner/name", github_releases only
+	// AssetPattern maps an OS key ("linux","windows","hiveos",...) to the
+	// release asset filename, with "{version}" substituted at check time.
+	AssetPattern map[string]string `json:"asset_pattern,omitempty"`
+}
+
+type MinerProfile struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Invocation  string `json:"invocation"` // "cli_args" | "config_file"
+
+	// cli_args mode: each entry is a text/template string rendered against
+	// a RenderInput. A dual-wallet miner (e.g. WildRig-Multi's Pearl+NOCK
+	// mode) expresses that with a plain {{if .Wallet.Secondary}} inside the
+	// relevant entry — no special-cased Go field for it.
+	ArgsTemplate []string `json:"args_template,omitempty"`
+
+	// config_file mode: dotted-key -> template string, patched into the
+	// miner's own config file rather than passed as flags.
+	ConfigFile           string            `json:"config_file,omitempty"`
+	ConfigPatchTemplate  map[string]string `json:"config_patch_template,omitempty"`
+	RequiresAccessToken  bool              `json:"requires_access_token,omitempty"`
+
+	Update *UpdateSource `json:"update,omitempty"`
+}
+
+type RenderInput struct {
+	Algo    string
+	PoolURL string
+	Worker  string
+	Wallet  Wallet
+}
+
+type Result struct {
+	Mode        string // "config_file" | "cli_args"
+	ConfigFile  string
+	ConfigPatch map[string]string
+	Args        []string
+}
+
+func renderTemplate(tmpl string, in RenderInput) (string, error) {
+	t, err := template.New("").Parse(tmpl)
+	if err != nil {
+		return "", fmt.Errorf("bad template %q: %w", tmpl, err)
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, in); err != nil {
+		return "", fmt.Errorf("executing template %q: %w", tmpl, err)
+	}
+	return buf.String(), nil
+}
+
+func (p MinerProfile) Render(in RenderInput) (Result, error) {
+	switch p.Invocation {
+	case "config_file":
+		if p.RequiresAccessToken && in.Wallet.AccessToken == "" {
+			return Result{}, fmt.Errorf("%s requires a pool-account access token (JWT), not just a wallet address — switching pools means re-authenticating, not just swapping the wallet field", p.DisplayName)
+		}
+		patch := make(map[string]string, len(p.ConfigPatchTemplate))
+		for key, tmpl := range p.ConfigPatchTemplate {
+			v, err := renderTemplate(tmpl, in)
+			if err != nil {
+				return Result{}, err
+			}
+			patch[key] = v
+		}
+		return Result{Mode: "config_file", ConfigFile: p.ConfigFile, ConfigPatch: patch}, nil
+
+	case "cli_args":
+		args := make([]string, 0, len(p.ArgsTemplate))
+		for _, tmpl := range p.ArgsTemplate {
+			v, err := renderTemplate(tmpl, in)
+			if err != nil {
+				return Result{}, err
+			}
+			args = append(args, v)
+		}
+		return Result{Mode: "cli_args", Args: args}, nil
+	}
+	return Result{}, fmt.Errorf("profile %s: unknown invocation %q (want cli_args or config_file)", p.ID, p.Invocation)
+}
+
+//go:embed profiles/*.json
+var bundledProfiles embed.FS
+
+// Registry holds loaded profiles by id, starting from the bundled set and
+// optionally extended with user-uploaded ones.
+type Registry struct {
+	profiles map[string]MinerProfile
+}
+
+func NewRegistry() (*Registry, error) {
+	r := &Registry{profiles: map[string]MinerProfile{}}
+	entries, err := bundledProfiles.ReadDir("profiles")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := bundledProfiles.ReadFile(filepath.Join("profiles", e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var p MinerProfile
+		if err := json.Unmarshal(data, &p); err != nil {
+			return nil, fmt.Errorf("bundled profile %s: %w", e.Name(), err)
+		}
+		r.profiles[p.ID] = p
+	}
+	return r, nil
+}
+
+// LoadDir adds/overwrites profiles from a directory of user-uploaded JSON
+// files — this is how a miner we've never heard of, or a custom build,
+// gets onboarded without an agent code change.
+func (r *Registry) LoadDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+		var p MinerProfile
+		if err := json.Unmarshal(data, &p); err != nil {
+			return fmt.Errorf("uploaded profile %s: %w", e.Name(), err)
+		}
+		r.profiles[p.ID] = p
+	}
+	return nil
+}
+
+func (r *Registry) Get(id string) (MinerProfile, bool) {
+	p, ok := r.profiles[id]
+	return p, ok
+}
+
+func (r *Registry) All() []MinerProfile {
+	out := make([]MinerProfile, 0, len(r.profiles))
+	for _, p := range r.profiles {
+		out = append(out, p)
+	}
+	return out
+}

@@ -1,0 +1,16 @@
+{
+  "id": "qli",
+  "display_name": "qli-Client",
+  "invocation": "config_file",
+  "config_file": "appsettings.json",
+  "requires_access_token": true,
+  "config_patch_template": {
+    "ClientSettings.qubicAddress": "{{.Wallet.Primary}}",
+    "ClientSettings.poolAddress": "{{.PoolURL}}",
+    "ClientSettings.accessToken": "{{.Wallet.AccessToken}}",
+    "ClientSettings.alias": "{{.Worker}}"
+  },
+  "update": {
+    "source": "manual"
+  }
+}

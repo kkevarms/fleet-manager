@@ -1,0 +1,14 @@
+{
+  "id": "jetski",
+  "display_name": "Jetski",
+  "invocation": "config_file",
+  "config_file": "appsettings.json",
+  "config_patch_template": {
+    "pool.wallet": "{{.Wallet.Primary}}",
+    "pool.url": "{{.PoolURL}}",
+    "pool.alias": "{{.Worker}}"
+  },
+  "update": {
+    "source": "manual"
+  }
+}
