@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -126,8 +127,24 @@ func main() {
 	if v := os.Getenv("FLEET_AGENT_ADDR"); v != "" {
 		addr = v
 	}
+	if err := initRegistry(); err != nil {
+		log.Fatalf("loading miner profiles: %v", err)
+	}
+
+	webFS, err := fs.Sub(webUI, "web")
+	if err != nil {
+		log.Fatal(err)
+	}
+	http.Handle("/", http.FileServer(http.FS(webFS)))
+
 	http.HandleFunc("/status", statusHandler)
 	http.HandleFunc("/command", commandHandler)
+	http.HandleFunc("/profiles", profilesHandler)
+	http.HandleFunc("/flightsheet/render", renderHandler)
+	http.HandleFunc("/flightsheet/apply", applyHandler)
+	http.HandleFunc("/flightsheet/stop", stopHandler)
+	http.HandleFunc("/flightsheet/running", runningHandler)
+
 	log.Printf("fleet agent listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
 }

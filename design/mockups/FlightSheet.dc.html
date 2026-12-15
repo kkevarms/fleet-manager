@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flight Sheets — Switch</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; }
+  a { color: #7dd3fc; text-decoration: none; }
+  a:hover { color: #38bdf8; }
+  .fm-scroll::-webkit-scrollbar { width: 8px; }
+  .fm-scroll::-webkit-scrollbar-thumb { background: #262c3a; border-radius: 8px; }
+  button.fm-btn { cursor: pointer; }
+  button.fm-btn:hover { background: #1b212e; }
+  button.fm-navbtn:hover { background: #1b212e; }
+  button.fm-pill:hover { background: #1b212e; }
+  .fm-row:hover { background: #171c27; }
+</style>
+</helmet>
+<div style="min-height: 100vh; width: 100%; box-sizing: border-box; padding: 12px; background: #05070b; font-family: 'Inter', system-ui, sans-serif;">
+<div style="height: calc(100vh - 24px); border-radius: 16px; overflow: hidden; background: #0b0e14; color: #e6e8ec; box-shadow: 0 0 0 1px #1c2230, 0 30px 70px -28px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.03); display: flex; flex-direction: column;">
+
+  <div aria-hidden="true" style="flex: 0 0 auto; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: #080b11; border-bottom: 1px solid #1c2230; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: #38bdf8; fill: none; stroke-width: 1.6;"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>
+    <span style="color: #cbd5e1; font-weight: 600; letter-spacing: 0.1em;">FLEETOS</span>
+    <span style="color: #3a4254;">v0.1</span>
+    <span style="flex: 1 1 auto;"></span>
+    <span style="display: flex; align-items: center; gap: 6px; color: #9aa4b2;">
+      <span style="width: 6px; height: 6px; border-radius: 50%; background: #34d399; box-shadow: 0 0 6px #34d399;"></span>
+      5 rigs linked
+    </span>
+    <span style="color: #2a3040;">|</span>
+    <span style="color: #6b7280;">UP 14d 06:12</span>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; display: flex;">
+
+  <nav aria-label="Primary" style="width: 72px; flex: 0 0 72px; background: #11141c; border-right: 1px solid #1f2430; display: flex; flex-direction: column; align-items: center; padding: 20px 0; gap: 8px;">
+    <div aria-hidden="true" style="width: 32px; height: 32px; border-radius: 8px; background: #38bdf8; margin-bottom: 20px; flex: 0 0 auto;"></div>
+
+    <button class="fm-navbtn" type="button" aria-label="Dashboard" style="width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;background:transparent;color:#6b7280;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Rigs" style="width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;background:transparent;color:#6b7280;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><rect x="2" y="4" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="8" x2="6" y2="8"/><line x1="6" y1="17" x2="6" y2="17"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Flight Sheets" aria-current="true" style="width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;background:#1b212e;color:#38bdf8;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Settings" style="width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;background:transparent;color:#6b7280;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 005 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 005 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09A1.65 1.65 0 0015 4.6a1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09A1.65 1.65 0 0019.4 15z"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Alerts" style="width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;background:transparent;color:#6b7280;">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
+    </button>
+  </nav>
+
+  <div style="flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0;">
+
+    <header style="padding: 28px 32px 20px; border-bottom: 1px solid #1f2430; flex: 0 0 auto;">
+      <h1 style="margin: 0 0 6px; font-size: 22px; font-weight: 700;">Flight Sheets</h1>
+      <p style="margin: 0 0 18px; font-size: 13px; color: #9aa4b2;">Miner + coin + pool + wallet + OC profile, bundled into one thing you switch — not five settings you edit by hand.</p>
+      <div style="position: relative; max-width: 520px;">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" style="position: absolute; left: 14px; top: 50%; transform: translateY(-50%); stroke: #6b7280; fill: none; stroke-width: 2;"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <label for="fs-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">Search flight sheets</label>
+        <input id="fs-search" type="search" placeholder="Search sheets by miner, coin, or pool..." style="width: 100%; box-sizing: border-box; padding: 10px 12px 10px 40px; border-radius: 8px; border: 1px solid #262c3a; background: #141822; color: #e6e8ec; font-size: 13px;">
+      </div>
+    </header>
+
+    <section aria-label="Switch flight sheet" style="margin: 20px 32px 0; background: #141822; border: 1px solid #262c3a; border-radius: 12px; padding: 18px 20px; flex: 0 0 auto;">
+      <div style="display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; flex-wrap: wrap;">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 600;">Switch Flight Sheet</h2>
+        <p style="margin: 0; font-size: 12px; color: #6b7280;">Swap the whole bundle on many rigs at once.</p>
+      </div>
+      <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+        <div style="flex: 1 1 240px; min-width: 200px;">
+          <label for="fs-sheet" style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Flight sheet</label>
+          <select id="fs-sheet" style="width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid #262c3a; background: #0b0e14; color: #e6e8ec; font-size: 13px;">
+            <option>QUBIC — qli + HeroMiners</option>
+            <option>QUBIC — Jetski + HeroMiners</option>
+            <option>PEARL — WildRig-Multi + QuanPool</option>
+          </select>
+        </div>
+        <div style="flex: 2 1 280px; min-width: 240px;">
+          <div style="font-size: 11px; color: #6b7280; margin-bottom: 5px;">Target</div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button class="fm-pill" type="button" style="font-size: 12px; font-weight: 600; color: #0b0e14; background: #38bdf8; border: 1px solid #38bdf8; border-radius: 999px; padding: 6px 12px;">All rigs (5)</button>
+            <button class="fm-pill" type="button" style="font-size: 12px; color: #cbd5e1; background: #171c27; border: 1px solid #262c3a; border-radius: 999px; padding: 6px 12px;">QUBIC rigs (3)</button>
+            <button class="fm-pill" type="button" style="font-size: 12px; color: #cbd5e1; background: #171c27; border: 1px solid #262c3a; border-radius: 999px; padding: 6px 12px;">Custom selection…</button>
+          </div>
+        </div>
+        <button type="button" style="flex: 0 0 auto; align-self: flex-end; padding: 9px 20px; border-radius: 8px; border: none; background: #38bdf8; color: #0b0e14; font-size: 13px; font-weight: 700;">Switch on 5 rigs</button>
+      </div>
+      <p style="margin: 12px 0 0; font-size: 11px; color: #6b7280;">The previous sheet on each rig is kept as a one-click rollback point for 24h.</p>
+    </section>
+
+    <div style="flex: 1 1 auto; min-height: 0; display: flex; gap: 20px; padding: 20px 32px 28px; overflow: hidden;">
+
+      <main class="fm-scroll" aria-label="Flight sheet library" style="flex: 2 1 560px; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
+
+        <sc-for list="{{sheets}}" as="sheet" hint-placeholder-count="4">
+          <article aria-label="{{sheet.name}}" style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px;">
+            <div style="display: flex; align-items: flex-start; gap: 10px;">
+              <span aria-hidden="true" style="width: 30px; height: 30px; border-radius: 8px; background: {{sheet.badgeBg}}; display: flex; align-items: center; justify-content: center; color: {{sheet.badgeColor}}; flex: 0 0 auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;">{{sheet.coinInitial}}</span>
+              <div style="flex: 1 1 auto; min-width: 0;">
+                <h3 style="margin: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{sheet.name}}</h3>
+                <div style="display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap;">
+                  <span style="font-size: 11px; padding: 3px 8px; border-radius: 6px; background: #1b212e; color: #cbd5e1;">{{sheet.miner}}</span>
+                  <span style="font-size: 11px; padding: 3px 8px; border-radius: 6px; background: #1b212e; color: #cbd5e1;">{{sheet.coin}}</span>
+                  <span style="font-size: 11px; padding: 3px 8px; border-radius: 6px; background: #1b212e; color: #cbd5e1;">{{sheet.pool}}</span>
+                </div>
+              </div>
+              <span style="font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: {{sheet.statusBg}}; color: {{sheet.statusColor}}; flex: 0 0 auto; white-space: nowrap;">{{sheet.statusLabel}}</span>
+            </div>
+
+            <div style="overflow-x: auto;">
+              <div style="font-size: 10px; color: #6b7280; margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.04em;">Command preview — exactly what runs</div>
+              <code style="display: block; white-space: pre; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #9aa4b2; background: #0b0e14; border: 1px solid #1f2430; border-radius: 7px; padding: 8px 10px;">{{sheet.command}}</code>
+            </div>
+
+            <div style="display: flex; gap: 8px; border-top: 1px solid #1f2430; padding-top: 10px;">
+              <button class="fm-btn" type="button" style="flex: 1 1 auto; padding: 7px 0; border-radius: 7px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 12px;">Edit</button>
+              <button class="fm-btn" type="button" style="flex: 1 1 auto; padding: 7px 0; border-radius: 7px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 12px;">Duplicate</button>
+              <button class="fm-btn" type="button" style="flex: 1 1 auto; padding: 7px 0; border-radius: 7px; border: 1px solid #38bdf8; background: rgba(56,189,248,0.1); color: #38bdf8; font-size: 12px; font-weight: 600;">Apply to rigs</button>
+            </div>
+          </article>
+        </sc-for>
+
+      </main>
+
+      <aside class="fm-scroll" aria-label="Currently applied" style="flex: 1 1 280px; min-width: 240px; overflow-y: auto; background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 18px 20px; align-self: flex-start;">
+        <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 600;">Currently applied</h2>
+        <p style="margin: 0 0 12px; font-size: 12px; color: #6b7280;">What's actually running on each rig right now.</p>
+        <sc-for list="{{applied}}" as="a" hint-placeholder-count="5">
+          <div class="fm-row" style="padding: 9px 6px; border-radius: 7px; border-top: 1px solid #1f2430;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+              <span style="font-size: 13px; color: #e6e8ec; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{a.rig}}</span>
+              <span style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: {{a.statusBg}}; color: {{a.statusColor}}; flex: 0 0 auto;">
+                <span aria-hidden="true" style="width: 5px; height: 5px; border-radius: 50%; background: {{a.statusColor}};"></span>
+                {{a.statusLabel}}
+              </span>
+            </div>
+            <div style="font-size: 12px; color: #9aa4b2; margin-top: 2px;">{{a.sheet}}</div>
+          </div>
+        </sc-for>
+      </aside>
+
+    </div>
+  </div>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const sheetDefs = [
+      {
+        name: 'QUBIC — qli + HeroMiners', miner: 'qli 3.13.4.0', coin: 'QUBIC', pool: 'HeroMiners', coinInitial: 'Q',
+        badgeColor: '#38bdf8', badgeBg: 'rgba(56,189,248,0.14)',
+        status: 'active', rigs: 2,
+        command: 'appsettings.json: qubicAddress=QKMX2····9f, poolAddress=wss://wps.qubic.li/ws, accessToken=•••• (qli — no CLI flags)'
+      },
+      {
+        name: 'QUBIC — Jetski + HeroMiners', miner: 'Jetski v4.5', coin: 'QUBIC', pool: 'HeroMiners', coinInitial: 'Q',
+        badgeColor: '#38bdf8', badgeBg: 'rgba(56,189,248,0.14)',
+        status: 'active', rigs: 1,
+        command: 'appsettings.json: pool.wallet=QKMX2····9f, pool.url=wss://pplns.jtskxpool.ai/ws/ (Jetski — no CLI flags)'
+      },
+      {
+        name: 'PEARL — WildRig-Multi + QuanPool', miner: 'WildRig-Multi 0.51.2', coin: 'PEARL', pool: 'QuanPool', coinInitial: 'P',
+        badgeColor: '#a78bfa', badgeBg: 'rgba(167,139,250,0.14)',
+        status: 'error', rigs: 1,
+        command: 'wildrig --algo kawpow --url stratum+tcp://pearl.quanpool.io:3333 --user prl1····dh9n --kernel 1 --cpu-check'
+      },
+      {
+        name: 'Draft — PBC migration', miner: 'qli 3.13.4.0', coin: 'PBC', pool: 'not set', coinInitial: 'B',
+        badgeColor: '#6b7280', badgeBg: 'rgba(107,114,128,0.14)',
+        status: 'draft', rigs: 0,
+        command: '— not deployed yet —'
+      }
+    ];
+    const statusStyles = {
+      active: { label: 'Active', color: '#34d399', bg: 'rgba(52,211,153,0.12)' },
+      error:  { label: 'Error',  color: '#f87171', bg: 'rgba(248,113,113,0.12)' },
+      draft:  { label: 'Draft',  color: '#9aa4b2', bg: 'rgba(154,164,178,0.12)' }
+    };
+    const sheets = sheetDefs.map((s) => {
+      const st = statusStyles[s.status];
+      return {
+        name: s.name, miner: s.miner, coin: s.coin, pool: s.pool, coinInitial: s.coinInitial,
+        badgeColor: s.badgeColor, badgeBg: s.badgeBg, command: s.command,
+        statusLabel: s.rigs > 0 ? `${st.label} · ${s.rigs} rig${s.rigs > 1 ? 's' : ''}` : st.label,
+        statusColor: st.color, statusBg: st.bg
+      };
+    });
+
+    const appliedDefs = [
+      { rig: 'ryzen-9950x', sheet: 'QUBIC — qli + HeroMiners', status: 'ok' },
+      { rig: 'ryzen-7950x', sheet: 'QUBIC — Jetski + HeroMiners', status: 'ok' },
+      { rig: 'mac-mini-m6', sheet: 'QUBIC — qli + HeroMiners', status: 'ok' },
+      { rig: 'clore-rental-04', sheet: 'PEARL — WildRig-Multi + QuanPool', status: 'failed' },
+      { rig: 'clore-rental-11', sheet: 'PEARL — WildRig-Multi + QuanPool', status: 'pending' }
+    ];
+    const appliedStyles = {
+      ok:      { label: 'Applied', color: '#34d399', bg: 'rgba(52,211,153,0.12)' },
+      pending: { label: 'Applying', color: '#f59e0b', bg: 'rgba(245,158,11,0.12)' },
+      failed:  { label: 'Failed', color: '#f87171', bg: 'rgba(248,113,113,0.12)' }
+    };
+    const applied = appliedDefs.map((a) => {
+      const st = appliedStyles[a.status];
+      return { rig: a.rig, sheet: a.sheet, statusLabel: st.label, statusColor: st.color, statusBg: st.bg };
+    });
+
+    return { sheets, applied };
+  }
+}
+</script>
+</body>
+</html>

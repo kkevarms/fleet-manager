@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fleet Overview</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; }
+  a { color: #7dd3fc; text-decoration: none; }
+  a:hover { color: #38bdf8; }
+  .fm-scroll::-webkit-scrollbar { width: 8px; }
+  .fm-scroll::-webkit-scrollbar-thumb { background: #262c3a; border-radius: 8px; }
+  button.fm-btn { cursor: pointer; }
+  button.fm-btn:hover { background: #1b212e; }
+  button.fm-navbtn:hover { background: #1b212e; }
+</style>
+</helmet>
+<div style="min-height: 100vh; width: 100%; box-sizing: border-box; padding: 12px; background: #05070b; font-family: 'Inter', system-ui, sans-serif;">
+<div style="height: calc(100vh - 24px); border-radius: 16px; overflow: hidden; background: #0b0e14; color: #e6e8ec; box-shadow: 0 0 0 1px #1c2230, 0 30px 70px -28px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.03); display: flex; flex-direction: column;">
+
+  <div aria-hidden="true" style="flex: 0 0 auto; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: #080b11; border-bottom: 1px solid #1c2230; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: {{accent}}; fill: none; stroke-width: 1.6;"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>
+    <span style="color: #cbd5e1; font-weight: 600; letter-spacing: 0.1em;">FLEETOS</span>
+    <span style="color: #3a4254;">v0.1</span>
+    <span style="flex: 1 1 auto;"></span>
+    <span style="display: flex; align-items: center; gap: 6px; color: #9aa4b2;">
+      <span style="width: 6px; height: 6px; border-radius: 50%; background: #34d399; box-shadow: 0 0 6px #34d399;"></span>
+      5 rigs linked
+    </span>
+    <span style="color: #2a3040;">|</span>
+    <span style="color: #6b7280;">UP 14d 06:12</span>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; display: flex;">
+
+  <nav aria-label="Primary" style="width: 72px; flex: 0 0 72px; background: #11141c; border-right: 1px solid #1f2430; display: flex; flex-direction: column; align-items: center; padding: 20px 0; gap: 8px;">
+    <div aria-hidden="true" style="width: 32px; height: 32px; border-radius: 8px; background: {{accent}}; margin-bottom: 20px; flex: 0 0 auto;"></div>
+
+    <button class="fm-navbtn" type="button" aria-label="Dashboard" aria-current="true" style="{{navActiveStyle}}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Rigs" style="{{navStyle}}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><rect x="2" y="4" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/><line x1="6" y1="8" x2="6" y2="8"/><line x1="6" y1="17" x2="6" y2="17"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Flight Sheets" style="{{navStyle}}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Settings" style="{{navStyle}}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 005 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 005 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09A1.65 1.65 0 0015 4.6a1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09A1.65 1.65 0 0019.4 15z"/></svg>
+    </button>
+    <button class="fm-navbtn" type="button" aria-label="Alerts" style="{{navStyle}}">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
+    </button>
+  </nav>
+
+  <div style="flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;">
+
+    <header style="display: flex; align-items: center; gap: 16px; padding: 18px 28px; border-bottom: 1px solid #1f2430; flex-wrap: wrap;">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 600; flex: 0 0 auto;">Fleet Overview</h1>
+      <div style="flex: 1 1 320px; max-width: 480px; min-width: 200px; position: relative;">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); stroke: #6b7280; fill: none; stroke-width: 2;"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <label for="fm-search" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">Search rigs, settings, or miners</label>
+        <input id="fm-search" type="search" placeholder="Search rigs, settings, miners..." style="width: 100%; box-sizing: border-box; padding: 9px 12px 9px 36px; border-radius: 8px; border: 1px solid #262c3a; background: #141822; color: #e6e8ec; font-size: 14px;">
+      </div>
+      <div style="flex: 1 1 auto;"></div>
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #9aa4b2; flex: 0 0 auto;">
+        <span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #34d399; display: inline-block;"></span>
+        <span>4 of 5 rigs online</span>
+      </div>
+    </header>
+
+    <section aria-label="Fleet summary" style="display: flex; gap: 16px; padding: 20px 28px 0; flex-wrap: wrap;">
+      <sc-for list="{{summaryStats}}" as="stat" hint-placeholder-count="4">
+        <div style="flex: 1 1 180px; min-width: 160px; background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px;">
+          <div style="font-size: 12px; color: #9aa4b2; margin-bottom: 6px;">{{stat.label}}</div>
+          <div style="font-family: 'JetBrains Mono', monospace; font-size: 24px; font-weight: 600; color: {{stat.color}};">{{stat.value}}</div>
+        </div>
+      </sc-for>
+    </section>
+
+    <main class="fm-scroll" style="flex: 1 1 auto; padding: 20px 28px 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; overflow-y: auto; align-content: start;">
+      <sc-for list="{{rigs}}" as="rig" hint-placeholder-count="5">
+        <article aria-label="{{rig.name}}" style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px;">
+
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <h2 style="margin: 0; font-size: 15px; font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{rig.name}}</h2>
+            <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: {{rig.statusBg}}; color: {{rig.statusColor}}; flex: 0 0 auto;">
+              <span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: {{rig.statusColor}};"></span>
+              {{rig.statusLabel}}
+            </span>
+          </div>
+
+          <div style="display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #9aa4b2;">
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span style="padding: 3px 8px; border-radius: 6px; background: #1b212e; color: #cbd5e1; font-weight: 500;">{{rig.miner}}</span>
+              <span>→</span>
+              <span style="padding: 3px 8px; border-radius: 6px; background: #1b212e; color: #cbd5e1; font-weight: 500;">{{rig.coin}}</span>
+            </div>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px;">updated {{rig.updatedAgo}}</span>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+            <div>
+              <div style="font-size: 11px; color: #6b7280; margin-bottom: 2px;">Hashrate</div>
+              <div style="font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 600;">{{rig.hashrate}}</div>
+            </div>
+            <div>
+              <div style="font-size: 11px; color: #6b7280; margin-bottom: 2px;">Power</div>
+              <div style="font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 600;">{{rig.power}}</div>
+            </div>
+            <div>
+              <div style="font-size: 11px; color: #6b7280; margin-bottom: 2px;">Temp</div>
+              <div style="font-family: 'JetBrains Mono', monospace; font-size: 16px; font-weight: 600; color: {{rig.tempColor}};">{{rig.temp}}</div>
+            </div>
+          </div>
+
+          <div aria-hidden="true" style="display: flex; align-items: flex-end; gap: 3px; height: 28px;">
+            <sc-for list="{{rig.spark}}" as="bar" hint-placeholder-count="12">
+              <div style="flex: 1 1 auto; background: {{rig.statusColor}}; opacity: 0.55; border-radius: 2px; height: {{bar.h}};"></div>
+            </sc-for>
+          </div>
+
+          <div style="display: flex; gap: 8px; border-top: 1px solid #1f2430; padding-top: 12px;">
+            <button class="fm-btn" type="button" style="flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 0; border-radius: 7px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 12px;">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
+              Restart
+            </button>
+            <button class="fm-btn" type="button" style="flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 0; border-radius: 7px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 12px;">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg>
+              Logs
+            </button>
+            <button class="fm-btn" type="button" style="flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 0; border-radius: 7px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 12px;">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: currentColor; fill: none; stroke-width: 2;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 005 15a1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 005 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09A1.65 1.65 0 0015 4.6a1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019 9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09A1.65 1.65 0 0019.4 15z"/></svg>
+              Configure
+            </button>
+          </div>
+
+        </article>
+      </sc-for>
+    </main>
+
+  </div>
+</div>
+  </div>
+  </div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#38bdf8","options":["#38bdf8","#34d399","#f59e0b","#a78bfa"]},"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#38bdf8';
+    const navBase = 'width:44px;height:44px;border-radius:9px;border:none;display:flex;align-items:center;justify-content:center;';
+    const navStyle = `${navBase}background:transparent;color:#6b7280;`;
+    const navActiveStyle = `${navBase}background:#1b212e;color:${accent};`;
+
+    const rigDefs = [
+      { name: 'ryzen-9950x', status: 'mining', miner: 'qli 3.13.4.0', coin: 'QUBIC', hashrate: '1.42 GH/s', power: '162 W', temp: '68°C', tempOk: true, updatedAgo: '2s ago', spark: [40,55,50,62,58,70,65,72,68,75,80,78] },
+      { name: 'ryzen-7950x', status: 'mining', miner: 'Jetski v4.5', coin: 'QUBIC', hashrate: '980 MH/s', power: '140 W', temp: '71°C', tempOk: true, updatedAgo: '4s ago', spark: [50,48,55,52,60,58,62,60,65,63,67,70] },
+      { name: 'mac-mini-m6', status: 'mining', miner: 'qli (Colima)', coin: 'QUBIC', hashrate: '210 MH/s', power: '28 W', temp: '54°C', tempOk: true, updatedAgo: '6s ago', spark: [30,32,30,35,33,36,34,38,35,40,38,42] },
+      { name: 'clore-rental-04', status: 'error', miner: 'WildRig 0.51.2', coin: 'PEARL', hashrate: '0 H/s', power: '0 W', temp: '—', tempOk: true, updatedAgo: '41s ago', spark: [20,10,0,0,0,0,0,0,0,0,0,0] },
+      { name: 'clore-rental-11', status: 'rebooting', miner: 'OneZeroMiner', coin: 'PEARL', hashrate: '—', power: '—', temp: '—', tempOk: true, updatedAgo: 'just now', spark: [40,35,20,10,0,0,0,0,0,0,0,0] }
+    ];
+    const statusStyles = {
+      mining:   { label: 'Mining',    color: '#34d399', bg: 'rgba(52,211,153,0.12)' },
+      idle:     { label: 'Idle',      color: '#9aa4b2', bg: 'rgba(154,164,178,0.12)' },
+      error:    { label: 'Error',     color: '#f87171', bg: 'rgba(248,113,113,0.12)' },
+      rebooting:{ label: 'Rebooting', color: '#f59e0b', bg: 'rgba(245,158,11,0.12)' }
+    };
+    const rigs = rigDefs.map((r) => {
+      const s = statusStyles[r.status];
+      return {
+        name: r.name,
+        statusLabel: s.label,
+        statusColor: s.color,
+        statusBg: s.bg,
+        miner: r.miner,
+        coin: r.coin,
+        hashrate: r.hashrate,
+        power: r.power,
+        temp: r.temp,
+        tempColor: r.tempOk ? '#e6e8ec' : '#f87171',
+        updatedAgo: r.updatedAgo,
+        spark: r.spark.map((h) => ({ h: `${Math.max(h, 4)}%` }))
+      };
+    });
+
+    const summaryStats = [
+      { label: 'Total Hashrate', value: '2.61 GH/s', color: accent },
+      { label: 'Total Power Draw', value: '330 W', color: '#e6e8ec' },
+      { label: 'Rigs Online', value: '4 / 5', color: '#34d399' },
+      { label: 'Active Alerts', value: '1', color: '#f87171' }
+    ];
+
+    return { accent, navStyle, navActiveStyle, rigs, summaryStats };
+  }
+}
+</script>
+</body>
+</html>

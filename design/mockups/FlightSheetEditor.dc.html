@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flight Sheet Editor</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; }
+  a { color: #7dd3fc; text-decoration: none; }
+  a:hover { color: #38bdf8; }
+  .fm-scroll::-webkit-scrollbar { width: 8px; }
+  .fm-scroll::-webkit-scrollbar-thumb { background: #262c3a; border-radius: 8px; }
+  button.fm-btn { cursor: pointer; }
+  button.fm-btn:hover { background: #1b212e; }
+  button.fm-navbtn:hover { background: #1b212e; }
+  .fm-field select, .fm-field input, .fm-field textarea { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid #262c3a; background: #0b0e14; color: #e6e8ec; font-size: 13px; font-family: inherit; }
+  .fm-chip:hover { background: #1b212e; border-color: #38bdf8; }
+</style>
+</helmet>
+<div style="min-height: 100vh; width: 100%; box-sizing: border-box; padding: 12px; background: #05070b; font-family: 'Inter', system-ui, sans-serif;">
+<div style="height: calc(100vh - 24px); border-radius: 16px; overflow: hidden; background: #0b0e14; color: #e6e8ec; box-shadow: 0 0 0 1px #1c2230, 0 30px 70px -28px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.03); display: flex; flex-direction: column;">
+
+  <div aria-hidden="true" style="flex: 0 0 auto; height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: #080b11; border-bottom: 1px solid #1c2230; font-family: 'JetBrains Mono', monospace; font-size: 11px;">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" style="stroke: #38bdf8; fill: none; stroke-width: 1.6;"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>
+    <span style="color: #cbd5e1; font-weight: 600; letter-spacing: 0.1em;">FLEETOS</span>
+    <span style="color: #3a4254;">v0.1</span>
+    <span style="flex: 1 1 auto;"></span>
+    <span style="display: flex; align-items: center; gap: 6px; color: #9aa4b2;">
+      <span style="width: 6px; height: 6px; border-radius: 50%; background: #34d399; box-shadow: 0 0 6px #34d399;"></span>
+      5 rigs linked
+    </span>
+    <span style="color: #2a3040;">|</span>
+    <span style="color: #6b7280;">UP 14d 06:12</span>
+  </div>
+
+  <div style="flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;">
+
+    <header style="flex: 0 0 auto; display: flex; align-items: center; gap: 14px; padding: 18px 32px; border-bottom: 1px solid #1f2430;">
+      <div style="flex: 1 1 auto; min-width: 0;">
+        <div style="font-size: 11px; color: #6b7280; margin-bottom: 2px;">Flight Sheets / Edit</div>
+        <h1 style="margin: 0; font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">QUBIC — qli + HeroMiners</h1>
+      </div>
+      <button class="fm-btn" type="button" style="padding: 8px 16px; border-radius: 8px; border: 1px solid #262c3a; background: transparent; color: #cbd5e1; font-size: 13px; flex: 0 0 auto;">Cancel</button>
+      <button type="button" style="padding: 8px 18px; border-radius: 8px; border: none; background: #38bdf8; color: #0b0e14; font-size: 13px; font-weight: 700; flex: 0 0 auto;">Save sheet</button>
+    </header>
+
+    <div style="flex: 1 1 auto; min-height: 0; display: flex; gap: 20px; padding: 20px 32px 28px; overflow: hidden;">
+
+      <main class="fm-scroll" style="flex: 2 1 620px; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;">
+
+        <section aria-label="Smart paste" style="background: linear-gradient(180deg, rgba(56,189,248,0.08), rgba(56,189,248,0.02)); border: 1px solid #1c3a4a; border-radius: 12px; padding: 16px 18px;">
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
+            <span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 8px; background: rgba(56,189,248,0.16); display: flex; align-items: center; justify-content: center; color: #38bdf8; flex: 0 0 auto;">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" style="stroke: currentColor; fill: none; stroke-width: 2;"><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
+            </span>
+            <h2 style="margin: 0; font-size: 14px; font-weight: 600;">Smart paste</h2>
+          </div>
+          <textarea rows="2" placeholder="Paste a stratum URL, a wallet address, or a whole existing miner command line — fields below fill themselves in." style="width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #1c3a4a; background: #0b0e14; color: #e6e8ec; font-size: 12.5px; font-family: 'JetBrains Mono', monospace; resize: vertical;"></textarea>
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; flex-wrap: wrap;">
+            <p style="margin: 0; font-size: 11px; color: #6b7280;">Understands qli, Jetski, WildRig, SRBMiner, and raw <code style="font-family: 'JetBrains Mono', monospace;">stratum+tcp://</code> URLs.</p>
+            <button type="button" style="flex: 0 0 auto; padding: 7px 16px; border-radius: 7px; border: none; background: #38bdf8; color: #0b0e14; font-size: 12px; font-weight: 700;">Parse into fields</button>
+          </div>
+        </section>
+
+        <section aria-label="Miner and coin" style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px;">
+          <h2 style="margin: 0 0 12px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #9aa4b2;">Miner &amp; Coin</h2>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <div class="fm-field" style="flex: 1 1 180px; min-width: 160px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Miner</label>
+              <select><option>qli 3.13.4.0</option><option>Jetski v4.5</option><option>WildRig-Multi 0.51.2</option></select>
+            </div>
+            <div class="fm-field" style="flex: 1 1 140px; min-width: 120px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Coin</label>
+              <select><option>QUBIC</option><option>PEARL</option><option>PBC</option></select>
+            </div>
+            <div class="fm-field" style="flex: 1 1 140px; min-width: 120px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Algorithm</label>
+              <input type="text" value="RandomX (auto)" disabled style="color: #6b7280;">
+            </div>
+          </div>
+        </section>
+
+        <section aria-label="Pool and wallet" style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px;">
+          <div style="display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px;">
+            <h2 style="margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #9aa4b2;">Pool &amp; Wallet</h2>
+            <span style="font-size: 11px; color: #6b7280;">Pulled from your saved library, not retyped</span>
+          </div>
+          <p style="margin: 0 0 12px; font-size: 11px; color: #6b7280;">Fields below follow the selected miner's real config, not a generic template — qli needs an account token here, WildRig-Multi dual-mining sheets get a second wallet field instead.</p>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <div class="fm-field" style="flex: 1 1 220px; min-width: 200px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Pool (websocket — qli config, not a CLI flag)</label>
+              <select><option>HeroMiners — QUBIC · wss://wps.qubic.li/ws (saved)</option><option>QuanPool — PEARL · stratum+tcp (saved)</option><option>+ New pool…</option></select>
+            </div>
+            <div class="fm-field" style="flex: 1 1 220px; min-width: 200px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Wallet (QUBIC — 60 uppercase letters)</label>
+              <select><option>Main QUBIC wallet (saved) · used by 2 sheets</option><option>Kung test wallet (saved)</option><option>+ New wallet…</option></select>
+              <div style="display: flex; align-items: center; gap: 6px; margin-top: 6px;">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="11" height="11" style="stroke: #34d399; fill: none; stroke-width: 3; flex: 0 0 auto;"><polyline points="20 6 9 17 4 12"/></svg>
+                <span style="font-size: 10.5px; color: #34d399;">Matches the QUBIC address shape</span>
+              </div>
+            </div>
+            <div class="fm-field" style="flex: 1 1 220px; min-width: 200px;">
+              <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Access token <span style="color: #f59e0b;">— required for qli</span></label>
+              <input type="password" value="••••••••••••••••" style="font-family: 'JetBrains Mono', monospace;">
+              <p style="margin: 6px 0 0; font-size: 10.5px; color: #6b7280;">qli authenticates per pool account — swapping the wallet alone won't switch its pool.</p>
+            </div>
+          </div>
+        </section>
+
+        <section aria-label="Overclock profile" style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px;">
+          <div style="display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px;">
+            <h2 style="margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #9aa4b2;">Overclock Profile</h2>
+            <span style="font-size: 11px; color: #6b7280;">Profiles carry their own validated-under-load history</span>
+          </div>
+          <div class="fm-field" style="max-width: 420px;">
+            <label style="display: block; font-size: 11px; color: #6b7280; margin-bottom: 5px;">Profile</label>
+            <select><option>3080 Ti — +150 core / -1500 mem (validated)</option><option>3080 Ti — +200 core / -1500 mem (validated)</option><option>Stock (no overclock)</option><option>+ New profile…</option></select>
+          </div>
+          <div style="display: flex; gap: 8px; margin-top: 10px; align-items: center;">
+            <span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 50%; background: rgba(52,211,153,0.16); display: flex; align-items: center; justify-content: center; flex: 0 0 auto;">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="9" height="9" style="stroke: #34d399; fill: none; stroke-width: 3;"><polyline points="20 6 9 17 4 12"/></svg>
+            </span>
+            <span style="font-size: 11px; color: #9aa4b2;">Validated under a full mining load on this GPU model — safe to deploy as-is.</span>
+          </div>
+        </section>
+
+        <details style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 14px 18px;">
+          <summary style="cursor: pointer; font-size: 13px; font-weight: 600; color: #9aa4b2; text-transform: uppercase; letter-spacing: 0.04em;">Advanced — raw flags</summary>
+          <div class="fm-field" style="margin-top: 12px;">
+            <input type="text" value="--threads 28 --threads-high-prio" style="font-family: 'JetBrains Mono', monospace;">
+          </div>
+          <p style="margin: 8px 0 0; font-size: 11px; color: #6b7280;">Only for flags the structured fields above don't cover yet.</p>
+        </details>
+
+        <section aria-label="Command preview" style="background: #0b0e14; border: 1px solid #1f2430; border-radius: 12px; padding: 14px 18px;">
+          <div style="font-size: 10px; color: #6b7280; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.04em;">What actually gets written — qli takes no CLI flags, this patches its appsettings.json</div>
+          <code style="display: block; overflow-x: auto; white-space: pre; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #7dd3fc;">ClientSettings.qubicAddress = LGORXDHKSCYDUFYTLZYCFNBVYLEABVIYLPCNJDWFEFPYWQFLDAGHADIHFAJF
+ClientSettings.poolAddress  = wss://wps.qubic.li/ws
+ClientSettings.accessToken  = ••••••••••••••••
+ClientSettings.alias        = 9950x</code>
+        </section>
+
+      </main>
+
+      <aside class="fm-scroll" aria-label="Saved library" style="flex: 1 1 280px; min-width: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;">
+
+        <sc-for list="{{libraries}}" as="lib" hint-placeholder-count="3">
+          <section style="background: #141822; border: 1px solid #1f2430; border-radius: 12px; padding: 16px 18px;">
+            <div style="display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px;">
+              <h2 style="margin: 0; font-size: 13px; font-weight: 600;">{{lib.title}}</h2>
+              <a href="#" style="font-size: 11px;">Manage →</a>
+            </div>
+            <sc-for list="{{lib.items}}" as="item" hint-placeholder-count="2">
+              <button class="fm-chip" type="button" style="display: flex; width: 100%; box-sizing: border-box; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 8px 10px; margin-bottom: 6px; border-radius: 7px; border: 1px solid #262c3a; background: #0b0e14; color: #cbd5e1; font-size: 12px;">
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{item.label}}</span>
+                <span style="font-size: 10px; color: #6b7280; flex: 0 0 auto;">{{item.usage}}</span>
+              </button>
+            </sc-for>
+            <button class="fm-chip" type="button" style="display: block; width: 100%; box-sizing: border-box; text-align: center; padding: 7px 0; border-radius: 7px; border: 1px dashed #262c3a; background: transparent; color: #6b7280; font-size: 12px;">+ New {{lib.noun}}</button>
+          </section>
+        </sc-for>
+
+      </aside>
+
+    </div>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const libraries = [
+      {
+        title: 'Saved Wallets', noun: 'wallet',
+        items: [
+          { label: 'Main QUBIC wallet · QKMX2····9f', usage: '2 sheets' },
+          { label: 'Kung test wallet · KUNG7····a1', usage: '1 sheet' }
+        ]
+      },
+      {
+        title: 'Saved Pools', noun: 'pool',
+        items: [
+          { label: 'HeroMiners — QUBIC', usage: '2 sheets' },
+          { label: 'QuanPool — PEARL', usage: '1 sheet' }
+        ]
+      },
+      {
+        title: 'Saved OC Profiles', noun: 'profile',
+        items: [
+          { label: '3080 Ti · +150 / -1500', usage: '1 rig' },
+          { label: '3080 Ti · +200 / -1500', usage: '0 rigs' }
+        ]
+      }
+    ];
+    return { libraries };
+  }
+}
+</script>
+</body>
+</html>
