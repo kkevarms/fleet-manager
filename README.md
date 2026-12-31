@@ -22,8 +22,9 @@ on your network (it does not need a GPU). Each mining computer runs the
 3. On the mining computer, put the miner program in its folder under the agent's
    data folder (if it is missing, the dashboard shows the exact path), run that
    command, then start the agent: `fleet-agent`.
-4. The rig appears in the dashboard within a few seconds. Press **Accept**, then
-   **Set up mining**. That is it.
+4. The rig appears in the dashboard within a few seconds, with a short pairing
+   code. Check that it matches the one the `join` command printed, press
+   **Accept**, then **Set up mining**. That is it.
 
 Windows and Linux use the same commands (`fleet-agent.exe` on Windows). A
 one-line installer that also sets up the service is the next step on the
@@ -159,44 +160,82 @@ The hub can tell every rig what to run, so it is closed by default too:
 - **HTTPS with a self-made certificate.** Browsers warn once. Agents do not rely
   on that: the join code carries the certificate's SHA-256 fingerprint and an
   agent only talks to a hub whose certificate matches it (no certificate
-  authority, no hostname check, no proxies, no redirects). `fleet-hub
-  fingerprint` shows it.
-- **First sign-in needs the setup code** (printed on the hub computer's console,
-  stored only as a hash, single use), then a password of at least 12 characters
-  (PBKDF2-SHA256, 600,000 rounds). `fleet-hub reset-password` on the hub
-  computer starts over and signs every browser out. Setup, sign-in and join
-  attempts are throttled per address with growing lockouts and a global cap.
-- **Dashboard sessions** are random, kept in memory, sent in a `HttpOnly`,
-  `Secure`, `SameSite=Strict` cookie, last 12 hours idle (30 days at most), and
-  die when the password changes. State-changing requests must be JSON and come
-  from the page itself (checked with `Sec-Fetch-Site` and `Origin`).
-  Everything except the four page files and the sign-in/join routes answers 401,
-  including paths that do not exist.
+  authority, no hostname check, no proxies from the environment, no redirects).
+  `fleet-hub fingerprint` shows it.
+- **First sign-in needs the setup code** (printed on the hub computer's console;
+  stored salted and slow-hashed like a password, single use), then a password of
+  at least 12 characters (PBKDF2-SHA256, 600,000 rounds). Setup and sign-in
+  guesses are counted before the slow hash runs, so a burst of parallel guesses
+  cannot slip through: five tries, then waits that double up to 15 minutes, per
+  address (an IPv6 address counts as its /64), plus a cap on all addresses
+  together. Forwarding headers are ignored, since anyone can forge them. Joining
+  has its own counter, so guessing passwords cannot stop a rig from joining and
+  a join does not reset the password counter.
+- **Forgot the password?** On the hub computer run `fleet-hub reset-password`.
+  It signs every browser out and cancels every open join code, because those
+  are what you would be worried about. Rigs that already joined stay paired:
+  look through the dashboard for any you do not recognise and remove them. The
+  command only works on an existing hub (it prints which data folder it changed
+  and never creates one), so run it as the user that runs the hub.
+- **Dashboard sessions** are random and kept in memory. They live in a session
+  cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, gone when the browser
+  closes), end after 12 hours without the owner clicking or typing (the page
+  polling for updates does not count, so a dashboard left open on a TV signs
+  out), never last more than 7 days, and die when the password changes. Every
+  change must be JSON from the page itself (checked with `Sec-Fetch-Site` and
+  `Origin`). Everything except the four page files and the sign-in/join routes
+  answers 401, including paths that do not exist.
 - **Joining**: a join code lasts up to two hours and works for 1 to 20 rigs; the
-  hub stores only its hash. A new rig is *pending* until you accept it, gets its
-  own 256-bit key (shown to it once, stored as a hash) and receives no commands
-  before then. Removing a rig revokes its key at once.
+  hub stores only its hash, and you can see the open ones in the dashboard and
+  cancel any of them. A new rig is *pending* until you accept it: it gets its
+  own 256-bit key (shown to it once, stored as a hash), receives no commands,
+  and cannot change what the dashboard shows about it. **Check the pairing
+  code**: `fleet-agent join` prints a short code such as `K7Q-2MD` (and the
+  agent logs it), and the dashboard shows the same code next to the waiting rig.
+  If a stranger used a leaked join code, their rig shows a code that does not
+  match anything you typed. Removing a rig revokes its key at once.
 - **Commands carry no file paths and no shell**: a plan is miner, algorithm,
   pool, worker and wallet. The hub validates it with the same rules as the
   agent, and the agent validates it again and checks that the miner is installed
   before it stops anything that is running. Pool access tokens are held in
   memory only, never written to `hub.json`.
-- **At-least-once delivery**: commands are retried if a rig does not answer, and
-  the agent remembers the ones it has run, so a repeat is not run twice (a
-  restarted agent forgets and may repeat a plan once).
+- **A rig cannot break the dashboard**: what a rig reports is cleaned (no
+  control, invisible or direction-changing characters), bounded, and its
+  numbers are clamped to what a real card could say. A rig that checks in many
+  times a second gets 429.
+- **At-least-once delivery**: commands are retried if a rig does not answer, but
+  only for 30 minutes, and never on top of a newer command that has already
+  finished (an old "start" cannot undo a newer "stop"). The agent remembers the
+  ones it has run, so a repeat is not run twice (a restarted agent forgets).
 - **Files**: `hub.json`, `key.pem` and the data folder are private (mode 0600/
   0700) and refused if others can read or write them.
 
 Hub data folder: `/var/lib/fleet-hub` (root on Linux), `~/.local/share/fleet-hub`,
 or `%LOCALAPPDATA%\FleetHub`; override with `FLEET_HUB_DATA`. Settings:
 `FLEET_HUB_ADDR` (default `0.0.0.0:9500`), `FLEET_HUB_ADVERTISE` (the name or IP
-rigs should use; default: this computer's LAN address).
+rigs should use, optionally with a port or as a URL; default: this computer's
+LAN address, or the listen address if you bound to one address).
+
+What a plan does depends on the miner. For miners the agent starts itself
+(`cli_args`, such as OneZero and WildRig) it stops the miners it started and
+starts the new one, and reports failure if the miner exits straight away. For
+miners that run from their own config file (such as the Qubic client) it only
+updates the config and tells you the miner must be restarted; it leaves other
+miners alone, and the dashboard does not count "no miner running" as a fault.
 
 Known gaps:
 
 - The hub is meant for a network you trust. Anyone who can reach the port can
-  try the sign-in form (throttled) but nothing else. Do not forward the port to
-  the internet; a hosted relay is the planned way to reach it from outside.
+  try the sign-in form (throttled) but nothing else, and anyone on the network
+  can also hold a join code they find. Do not forward the port to the
+  internet; a hosted relay is the planned way to reach it from outside. Many
+  people behind one shared address (an office) share one throttle.
+- The agent only stops miners it started itself. One you started by hand, or
+  one that was running before the agent last restarted, keeps running when the
+  dashboard says Stop; the result says so. Supervising miners comes with the
+  service installer.
+- The agent's memory of finished commands is in RAM, so a restarted agent may
+  run a repeated command again once; the hub's rules above keep that rare.
 - The certificate lasts ten years and is not rotated. If it is replaced, rigs
   must join again.
 - State and the command queue are in memory or one JSON file: fine for a home

@@ -406,7 +406,7 @@ func TestStopAndPowerLimitCommands(t *testing.T) {
 	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
 	t.Cleanup(func() { stopAllMiners(3 * time.Second) })
 
-	if res := l.execute(proto.Command{ID: "s0", Type: proto.CmdStopMiners}); !res.OK || !strings.Contains(res.Detail, "no miners") {
+	if res := l.execute(proto.Command{ID: "s0", Type: proto.CmdStopMiners}); !res.OK || !strings.Contains(res.Detail, "no miner of its own") {
 		t.Errorf("stop with nothing running: %+v", res)
 	}
 	l.applyPlan(&proto.Plan{Miner: "onezero", Algo: "pearl", PoolURL: "stratum+tcp://pool.example.com:3333", Worker: "w", Wallet: proto.Wallet{Primary: "abc123"}})

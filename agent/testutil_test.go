@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 type testEnv struct {
@@ -20,9 +21,30 @@ type testEnv struct {
 	token  string
 }
 
+// resetProcessState forgets what earlier tests left in the agent's
+// process-wide tables (miners it started, the cached GPU reading), so a test
+// sees the same thing whatever order the tests run in.
+func resetProcessState(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		stopAllMiners(3 * time.Second)
+		runningMu.Lock()
+		for name := range running {
+			delete(running, name)
+		}
+		runningMu.Unlock()
+		gpuCache.Lock()
+		gpuCache.at, gpuCache.gpus, gpuCache.err = time.Time{}, nil, nil
+		gpuCache.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
 // newTestEnv starts the real handler over a throwaway data directory.
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	resetProcessState(t)
 	layout := newLayout(privateTempDir(t))
 	if err := layout.prepare(); err != nil {
 		t.Fatal(err)

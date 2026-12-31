@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kkevarms/fleet-manager/internal/fsperm"
 	"github.com/kkevarms/fleet-manager/internal/httpx"
@@ -142,6 +144,27 @@ func pinnedClient(pin string, timeout time.Duration) *http.Client {
 	}
 }
 
+// plainText is hub-supplied text made safe to log or print: no control or
+// invisible characters (which could forge log lines or drive the terminal), and
+// a bounded length.
+func plainText(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Co, unicode.Cs, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		s = s[:n]
+		for !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+		s += "…"
+	}
+	return s
+}
+
 type hubError struct {
 	Status int
 	Msg    string
@@ -179,7 +202,7 @@ func call(ctx context.Context, c *http.Client, hub, path string, headers map[str
 		}
 		msg := fmt.Sprintf("the hub answered %d", resp.StatusCode)
 		if json.Unmarshal(data, &e) == nil && e.Error != "" {
-			msg = e.Error
+			msg = plainText(e.Error, 200)
 		}
 		return &hubError{Status: resp.StatusCode, Msg: msg}
 	}
@@ -235,7 +258,7 @@ func joinCmd(args []string, stdout io.Writer) error {
 	if err := saveHubConfig(layout.HubFile, cfg); err != nil {
 		return fmt.Errorf("joined, but could not save the pairing: %w", err)
 	}
-	fmt.Fprintf(stdout, "Joined the hub at %s.\n\nNow open the dashboard and press Accept next to this computer.\nThe pairing is saved in %s.\nIf the agent is not running yet, start it with: fleet-agent\n", code.Hub, layout.HubFile)
+	fmt.Fprintf(stdout, "Joined the hub at %s.\n\nPairing code: %s\nOpen the dashboard, check that the waiting rig shows the same pairing code, and press Accept.\nThe pairing is saved in %s.\nIf the agent is not running yet, start it with: fleet-agent\n", code.Hub, proto.PairingCode(cfg.RigKey), layout.HubFile)
 	return nil
 }
 
@@ -283,16 +306,78 @@ type hubLink struct {
 
 	failing   bool
 	backoff   time.Duration
-	announced string // last state logged: pending/accepted
-	logMu     sync.Mutex
-	lastLog   time.Time
+	announced string         // last state logged: pending/accepted
+	paired    string         // identity of the pairing last announced in the log
+	cmdWG     sync.WaitGroup // commands still running, including ones given up on (tests wait for them)
+
+	// GPU readings come from a background loop in a running agent, so a hung
+	// GPU driver cannot stop the link (and with it the remote Stop button).
+	gpuAsync bool
+	gpuMu    sync.Mutex
+	gpu      gpuSnapshot
+	gpuReady chan struct{}
+	logMu    sync.Mutex
+	lastLog  time.Time
+}
+
+type gpuSnapshot struct {
+	at   time.Time
+	gpus []GPU
+	err  error
 }
 
 func newHubLink(srv *server) *hubLink {
-	return &hubLink{srv: srv, done: map[string]proto.CommandResult{}}
+	return &hubLink{srv: srv, done: map[string]proto.CommandResult{}, gpuReady: make(chan struct{})}
+}
+
+var (
+	gpuEvery      = 4 * time.Second
+	gpuStaleAfter = 30 * time.Second
+	gpuFirstWait  = 3 * time.Second
+)
+
+// watchGPUs reads the GPUs on its own schedule and keeps the latest answer.
+func (l *hubLink) watchGPUs(ctx context.Context, every time.Duration) {
+	first := true
+	for {
+		gpus, err := collectGPUs()
+		l.gpuMu.Lock()
+		l.gpu = gpuSnapshot{at: time.Now(), gpus: gpus, err: err}
+		l.gpuMu.Unlock()
+		if first {
+			first = false
+			close(l.gpuReady)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// readGPUs is the latest GPU reading without waiting for nvidia-smi.
+func (l *hubLink) readGPUs() ([]GPU, error) {
+	if !l.gpuAsync {
+		return collectGPUs()
+	}
+	select {
+	case <-l.gpuReady:
+	case <-time.After(gpuFirstWait):
+		return nil, errors.New("waiting for the first GPU reading")
+	}
+	l.gpuMu.Lock()
+	snap := l.gpu
+	l.gpuMu.Unlock()
+	if age := time.Since(snap.at); age > gpuStaleAfter {
+		return nil, fmt.Errorf("GPU data is %d s old: nvidia-smi is not answering", int(age.Seconds()))
+	}
+	return snap.gpus, snap.err
 }
 
 func (l *hubLink) run(ctx context.Context) {
+	l.gpuAsync = true
+	go l.watchGPUs(ctx, gpuEvery)
 	for {
 		wait := l.step(ctx)
 		select {
@@ -327,6 +412,10 @@ func (l *hubLink) step(ctx context.Context) time.Duration {
 		return 10 * time.Second // the hub said no to this pairing; wait for a new join
 	}
 	l.blocked = ""
+	if l.paired != cfg.identity() {
+		l.paired = cfg.identity()
+		log.Printf("hub: paired with %s; pairing code %s (the dashboard shows the same code next to this rig)", cfg.Hub, proto.PairingCode(cfg.RigKey))
+	}
 	if l.client == nil || l.clientFor != cfg.Fingerprint {
 		l.client, l.clientFor = pinnedClient(cfg.Fingerprint, 30*time.Second), cfg.Fingerprint
 	}
@@ -401,9 +490,9 @@ func clampPoll(secs int) time.Duration {
 func (l *hubLink) status() proto.Status {
 	host, _ := os.Hostname()
 	st := proto.Status{Hostname: host}
-	gpus, err := collectGPUs()
+	gpus, err := l.readGPUs()
 	if err != nil {
-		st.GPUError = truncate(err.Error(), 300)
+		st.GPUError = plainText(err.Error(), 300)
 	}
 	for _, g := range gpus {
 		st.GPUs = append(st.GPUs, proto.GPU(g))
@@ -434,7 +523,7 @@ func (l *hubLink) execute(cmd proto.Command) proto.CommandResult {
 	l.mu.Unlock()
 
 	res := proto.CommandResult{ID: cmd.ID}
-	detail, err := l.runCommand(cmd)
+	detail, err := l.runWithTimeout(cmd)
 	if err != nil {
 		res.Detail = userMessage(err)
 		log.Printf("hub: command %s failed: %s", logID(cmd), res.Detail)
@@ -454,17 +543,42 @@ func (l *hubLink) execute(cmd proto.Command) proto.CommandResult {
 	return res
 }
 
+// commandTimeout bounds one command, so a stuck GPU driver (power limits go
+// through nvidia-smi) cannot freeze the link. The command may still finish in
+// the background; the dashboard is told it did not finish in time.
+var commandTimeout = 60 * time.Second
+
+func (l *hubLink) runWithTimeout(cmd proto.Command) (string, error) {
+	type outcome struct {
+		detail string
+		err    error
+	}
+	ch := make(chan outcome, 1)
+	l.cmdWG.Add(1)
+	go func() {
+		defer l.cmdWG.Done()
+		d, e := l.runCommand(cmd)
+		ch <- outcome{d, e}
+	}()
+	select {
+	case o := <-ch:
+		return o.detail, o.err
+	case <-time.After(commandTimeout):
+		return "", fmt.Errorf("it did not finish within %d s (a stuck GPU driver can cause that); it may still complete", int(commandTimeout.Seconds()))
+	}
+}
+
 func logID(cmd proto.Command) string {
-	return fmt.Sprintf("%q (%s)", truncate(cmd.ID, 24), truncate(cmd.Type, 24))
+	return fmt.Sprintf("%q (%q)", plainText(cmd.ID, 24), plainText(cmd.Type, 24))
 }
 
 // userMessage is an error's text, trimmed to what fits on a dashboard.
 func userMessage(err error) string {
 	var he *httpx.Error
 	if errors.As(err, &he) {
-		return truncate(he.Msg, 300)
+		return plainText(he.Msg, 300)
 	}
-	return truncate(err.Error(), 300)
+	return plainText(err.Error(), 300)
 }
 
 func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
@@ -477,7 +591,7 @@ func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
 			return "", err
 		}
 		if n == 0 {
-			return "no miners were running that this agent started", nil
+			return "the agent had no miner of its own to stop (it cannot stop one started by hand, or before the agent last restarted)", nil
 		}
 		return fmt.Sprintf("stopped %d miner(s)", n), nil
 	case proto.CmdSetPowerLimit:
@@ -486,7 +600,7 @@ func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
 		}
 		return fmt.Sprintf("GPU %d power limit set to %d W", cmd.GPUIndex, cmd.Watts), nil
 	default:
-		return "", fmt.Errorf("this agent does not know the command %q (update it)", truncate(cmd.Type, 32))
+		return "", fmt.Errorf("this agent does not know the command %q (update it)", plainText(cmd.Type, 32))
 	}
 }
 
@@ -504,6 +618,14 @@ func (l *hubLink) applyPlan(p *proto.Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if ps.res.Mode != "cli_args" {
+		// The agent only edits this miner's config; it never started the miner,
+		// so it must not stop the ones it did start for some other plan.
+		if _, err := l.srv.runSheet(ps, "from hub"); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("updated the %s config. The agent does not restart this miner: restart it on the rig to use the new settings", ps.profile.DisplayName), nil
+	}
 	if _, err := stopAllMiners(8 * time.Second); err != nil {
 		return "", err
 	}
@@ -511,10 +633,36 @@ func (l *hubLink) applyPlan(p *proto.Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if pid, ok := out["pid"].(int); ok {
-		return fmt.Sprintf("started %s (process %d)", ps.profile.DisplayName, pid), nil
+	// A miner that starts and dies at once (a bad pool, wallet or flag) is a
+	// failed plan, not a started one.
+	if !stillRunning(ps.profile.ID, startCheck) {
+		return "", fmt.Errorf("%s started and then stopped straight away. Check the plan (pool, wallet, algorithm) and the miner's log: %v", ps.profile.DisplayName, out["log"])
 	}
-	return fmt.Sprintf("updated the %s config", ps.profile.DisplayName), nil
+	pid, _ := out["pid"].(int)
+	return fmt.Sprintf("started %s (process %d)", ps.profile.DisplayName, pid), nil
+}
+
+// startCheck is how long a newly started miner must stay up to count as started.
+var startCheck = 1500 * time.Millisecond
+
+// stillRunning reports whether miner is alive after waiting d.
+func stillRunning(miner string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		alive := false
+		for _, m := range listRunningMiners() {
+			if m.Miner == miner && m.Alive {
+				alive = true
+			}
+		}
+		if !alive {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // stopAllMiners stops every miner this agent started and waits for them to

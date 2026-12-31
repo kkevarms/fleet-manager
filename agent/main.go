@@ -160,6 +160,10 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Ready for a stop signal before the first line says the agent is up: a
+	// service manager (or a test) that stops it right away must get a clean exit.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	httpSrv := &http.Server{
 		Handler:           srv.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -188,8 +192,6 @@ func serve(stdout io.Writer) error {
 		log.Printf("run `fleet-agent token` as the user running this agent to see the access token")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
 	go newHubLink(srv).run(ctx)

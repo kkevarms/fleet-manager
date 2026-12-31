@@ -116,6 +116,8 @@ func (a *admin) do(method, path string, body any) (int, map[string]any) {
 	if body != nil {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
+	} else if method != "GET" {
+		rd = strings.NewReader("{}") // the hub wants JSON on every change, even an empty one
 	}
 	req, _ := http.NewRequest(method, a.base+path, rd)
 	if rd != nil {
@@ -223,8 +225,13 @@ esac
 	}
 	join := exec.Command(filepath.Join(bins, "fleet-agent"), "join", joinCode)
 	join.Env = append(os.Environ(), agentEnv...)
-	if b, err := join.CombinedOutput(); err != nil || !strings.Contains(string(b), "Joined") {
-		t.Fatalf("join: %v\n%s", err, b)
+	joinOut, err := join.CombinedOutput()
+	if err != nil || !strings.Contains(string(joinOut), "Joined") {
+		t.Fatalf("join: %v\n%s", err, joinOut)
+	}
+	pairing := regexp.MustCompile(`Pairing code:\s+([0-9A-Z]{3}-[0-9A-Z]{3})`).FindStringSubmatch(string(joinOut))
+	if pairing == nil {
+		t.Fatalf("join did not show a pairing code:\n%s", joinOut)
 	}
 	// the code is spent
 	again := exec.Command(filepath.Join(bins, "fleet-agent"), "join", joinCode)
@@ -241,6 +248,9 @@ esac
 	id := rig["id"].(string)
 	if rig["state"] != "pending" || rig["health"] != "new" {
 		t.Fatalf("new rig = %v/%v", rig["state"], rig["health"])
+	}
+	if rig["pairing_code"] != pairing[1] {
+		t.Errorf("the dashboard shows pairing code %v, the rig showed %s", rig["pairing_code"], pairing[1])
 	}
 	if code, _ := a.do("POST", "/api/rigs/"+id+"/stop", nil); code != 409 {
 		t.Errorf("command for a rig not accepted yet: %d", code)
@@ -305,5 +315,20 @@ esac
 	})
 	if len(a.rigs()) != 0 {
 		t.Errorf("rigs left: %v", a.rigs())
+	}
+
+	// A forgotten password: reset-password, run as a second program next to the
+	// running hub, signs this browser out and asks for setup again.
+	reset := exec.Command(filepath.Join(bins, "fleet-hub"), "reset-password")
+	reset.Env = append(os.Environ(), "FLEET_HUB_DATA="+hubDir)
+	resetOut, err := reset.CombinedOutput()
+	if err != nil || !strings.Contains(string(resetOut), "Setup code:") {
+		t.Fatalf("reset-password: %v\n%s", err, resetOut)
+	}
+	if code, _ := a.do("GET", "/api/state", nil); code != 401 {
+		t.Errorf("a browser stayed signed in through a password reset: %d", code)
+	}
+	if _, m := a.do("GET", "/api/session", nil); m["state"] != "setup" {
+		t.Errorf("after a reset the dashboard should ask for setup: %v", m)
 	}
 }
