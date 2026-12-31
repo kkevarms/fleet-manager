@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -32,13 +34,18 @@ func startMinerProcess(miner, binaryPath string, args []string, logPath string) 
 	defer runningMu.Unlock()
 
 	if existing, ok := running[miner]; ok && existing.Alive {
-		return nil, fmt.Errorf("%s is already running (pid %d) — stop it first", miner, existing.Pid)
+		return nil, conflict("%s is already running (pid %d) — stop it first", miner, existing.Pid)
 	}
 
 	cmd := exec.Command(binaryPath, args...)
+	// Run from the miner's own directory (so relative files resolve there, as
+	// they do when started by hand) and without the agent's own settings.
+	cmd.Dir = filepath.Dir(binaryPath)
+	cmd.Env = minerEnv(os.Environ())
 	var logFile *os.File
 	if logPath != "" {
-		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		// Logs can contain wallet addresses and pool details: owner only.
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("opening log %s: %w", logPath, err)
 		}
@@ -73,12 +80,25 @@ func startMinerProcess(miner, binaryPath string, args []string, logPath string) 
 	return cmd.Process, nil
 }
 
+// minerEnv passes the agent's environment to a miner minus FLEET_AGENT_*
+// settings, which are the agent's business and not the miner's.
+func minerEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(strings.ToUpper(kv), "FLEET_AGENT_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func stopMinerProcess(miner string) error {
 	runningMu.Lock()
 	defer runningMu.Unlock()
 	rm, ok := running[miner]
 	if !ok || !rm.Alive {
-		return fmt.Errorf("%s is not tracked as running", miner)
+		return conflict("%s is not running (the agent only stops miners it started)", miner)
 	}
 	if err := rm.cmd.Process.Kill(); err != nil {
 		return fmt.Errorf("killing %s (pid %d): %w", miner, rm.Pid, err)

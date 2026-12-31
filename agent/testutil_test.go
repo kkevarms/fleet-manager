@@ -1,0 +1,117 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"testing"
+)
+
+type testEnv struct {
+	t      *testing.T
+	srv    *server
+	ts     *httptest.Server
+	layout dataLayout
+	token  string
+}
+
+// newTestEnv starts the real handler over a throwaway data directory.
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	layout := newLayout(t.TempDir())
+	if err := layout.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := newServer(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := ensureToken(layout.TokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.handler())
+	t.Cleanup(ts.Close)
+	return &testEnv{t: t, srv: srv, ts: ts, layout: layout, token: token}
+}
+
+type reqOpts struct {
+	token       string // empty = no Authorization header
+	scheme      string // default "Bearer"
+	contentType string // default application/json for a body
+	rawBody     []byte
+	query       string
+}
+
+func (e *testEnv) do(method, path string, body any, o reqOpts) (int, []byte, http.Header) {
+	e.t.Helper()
+	var rd io.Reader
+	if o.rawBody != nil {
+		rd = bytes.NewReader(o.rawBody)
+	} else if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	url := e.ts.URL + path
+	if o.query != "" {
+		url += "?" + o.query
+	}
+	req, err := http.NewRequest(method, url, rd)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if rd != nil {
+		ct := o.contentType
+		if ct == "" {
+			ct = "application/json"
+		}
+		req.Header.Set("Content-Type", ct)
+	}
+	if o.token != "" {
+		scheme := o.scheme
+		if scheme == "" {
+			scheme = "Bearer"
+		}
+		req.Header.Set("Authorization", scheme+" "+o.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data, resp.Header
+}
+
+// authed is a request carrying the right token.
+func (e *testEnv) authed(method, path string, body any) (int, []byte) {
+	e.t.Helper()
+	code, data, _ := e.do(method, path, body, reqOpts{token: e.token})
+	return code, data
+}
+
+func skipOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell-script stand-in miner and Unix file modes")
+	}
+}
+
+// fakeMiner installs a harmless shell script as the miner's binary inside its
+// real install directory, never a real miner.
+func (e *testEnv) fakeMiner(id, binary, script string) string {
+	e.t.Helper()
+	skipOnWindows(e.t)
+	path := e.layout.MinersDir + "/" + id + "/" + binary
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	return path
+}

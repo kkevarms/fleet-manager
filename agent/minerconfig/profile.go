@@ -11,12 +11,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/template"
 )
 
 type UpdateSource struct {
-	Source string `json:"source"` // "github_releases" | "manual"
+	Source string `json:"source"`         // "github_releases" | "manual"
 	Repo   string `json:"repo,omitempty"` // "owner/name", github_releases only
 	// AssetPattern maps an OS key ("linux","windows","hiveos",...) to the
 	// release asset filename, with "{version}" substituted at check time.
@@ -34,11 +35,18 @@ type MinerProfile struct {
 	// relevant entry — no special-cased Go field for it.
 	ArgsTemplate []string `json:"args_template,omitempty"`
 
+	// Binary is the executable's file name (never a path) inside this miner's
+	// own install directory, <data dir>/miners/<id>/. The agent only ever
+	// launches that file; a request can no longer name an arbitrary
+	// executable. On Windows ".exe" is appended when the name has no extension.
+	Binary string `json:"binary,omitempty"`
+
 	// config_file mode: dotted-key -> template string, patched into the
 	// miner's own config file rather than passed as flags.
-	ConfigFile           string            `json:"config_file,omitempty"`
-	ConfigPatchTemplate  map[string]string `json:"config_patch_template,omitempty"`
-	RequiresAccessToken  bool              `json:"requires_access_token,omitempty"`
+	// ConfigFile is a bare file name inside the same install directory.
+	ConfigFile          string            `json:"config_file,omitempty"`
+	ConfigPatchTemplate map[string]string `json:"config_patch_template,omitempty"`
+	RequiresAccessToken bool              `json:"requires_access_token,omitempty"`
 
 	Update *UpdateSource `json:"update,omitempty"`
 }
@@ -51,10 +59,10 @@ type RenderInput struct {
 }
 
 type Result struct {
-	Mode        string // "config_file" | "cli_args"
-	ConfigFile  string
-	ConfigPatch map[string]string
-	Args        []string
+	Mode        string            `json:"mode"` // "config_file" | "cli_args"
+	ConfigFile  string            `json:"config_file,omitempty"`
+	ConfigPatch map[string]string `json:"config_patch,omitempty"`
+	Args        []string          `json:"args,omitempty"`
 }
 
 func renderTemplate(tmpl string, in RenderInput) (string, error) {
@@ -102,6 +110,24 @@ func (p MinerProfile) Render(in RenderInput) (Result, error) {
 //go:embed profiles/*.json
 var bundledProfiles embed.FS
 
+const maxProfileBytes = 64 << 10
+
+// parseProfile decodes one profile strictly (a misspelled key is an error, not
+// a silently ignored field) and validates it. Nothing reaches a Registry
+// without passing through here.
+func parseProfile(data []byte) (MinerProfile, error) {
+	var p MinerProfile
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return MinerProfile{}, err
+	}
+	if err := p.Validate(); err != nil {
+		return MinerProfile{}, err
+	}
+	return p, nil
+}
+
 // Registry holds loaded profiles by id, starting from the bundled set and
 // optionally extended with user-uploaded ones.
 type Registry struct {
@@ -122,8 +148,8 @@ func NewRegistry() (*Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		var p MinerProfile
-		if err := json.Unmarshal(data, &p); err != nil {
+		p, err := parseProfile(data)
+		if err != nil {
 			return nil, fmt.Errorf("bundled profile %s: %w", e.Name(), err)
 		}
 		r.profiles[p.ID] = p
@@ -143,12 +169,19 @@ func (r *Registry) LoadDir(dir string) error {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() > maxProfileBytes {
+			return fmt.Errorf("uploaded profile %s: not a regular file under %d bytes", e.Name(), maxProfileBytes)
+		}
 		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return err
 		}
-		var p MinerProfile
-		if err := json.Unmarshal(data, &p); err != nil {
+		p, err := parseProfile(data)
+		if err != nil {
 			return fmt.Errorf("uploaded profile %s: %w", e.Name(), err)
 		}
 		r.profiles[p.ID] = p
@@ -161,10 +194,12 @@ func (r *Registry) Get(id string) (MinerProfile, bool) {
 	return p, ok
 }
 
+// All returns every profile, sorted by id so the UI order is stable.
 func (r *Registry) All() []MinerProfile {
 	out := make([]MinerProfile, 0, len(r.profiles))
 	for _, p := range r.profiles {
 		out = append(out, p)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }

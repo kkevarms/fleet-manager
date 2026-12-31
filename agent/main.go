@@ -1,150 +1,184 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"strconv"
-	"strings"
+	"os/signal"
+	"syscall"
+	"time"
 )
 
-type GPU struct {
-	Index        int     `json:"index"`
-	Name         string  `json:"name"`
-	TempC        float64 `json:"temp_c"`
-	PowerW       float64 `json:"power_w"`
-	PowerLimitW  float64 `json:"power_limit_w"`
-	ClockMHz     int     `json:"clock_mhz"`
-	MemClockMHz  int     `json:"mem_clock_mhz"`
-	UtilPct      int     `json:"util_pct"`
-}
+// defaultAddr listens on this machine only. Reaching the agent from another
+// computer is a deliberate choice (FLEET_AGENT_ADDR), not the default.
+const defaultAddr = "127.0.0.1:9400"
 
-type Status struct {
-	Hostname string `json:"hostname"`
-	GPUs     []GPU  `json:"gpus"`
-}
+const usage = `fleet-agent: rig agent
 
-type Command struct {
-	Action   string `json:"action"`
-	GPUIndex int    `json:"gpu_index"`
-	Watts    int    `json:"watts"`
-}
+  fleet-agent             run the agent (same as "fleet-agent run")
+  fleet-agent token       print the access token the web page and API need
+  fleet-agent token rotate
+                          replace the token; the old one stops working at once
+  fleet-agent help        show this text
 
-func collectGPUs() ([]GPU, error) {
-	out, err := exec.Command("nvidia-smi",
-		"--query-gpu=index,name,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,utilization.gpu",
-		"--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return nil, fmt.Errorf("nvidia-smi query failed: %w", err)
+Settings (environment):
+  FLEET_AGENT_ADDR   listen address, default ` + defaultAddr + `
+  FLEET_AGENT_DATA   data folder (token, miners/, logs/)
+`
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "fleet-agent:", err)
+		os.Exit(1)
 	}
-
-	var gpus []GPU
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		fields := strings.Split(line, ",")
-		if len(fields) != 8 {
-			continue
-		}
-		for i := range fields {
-			fields[i] = strings.TrimSpace(fields[i])
-		}
-		idx, _ := strconv.Atoi(fields[0])
-		temp, _ := strconv.ParseFloat(fields[2], 64)
-		power, _ := strconv.ParseFloat(fields[3], 64)
-		powerLimit, _ := strconv.ParseFloat(fields[4], 64)
-		clock, _ := strconv.Atoi(fields[5])
-		memClock, _ := strconv.Atoi(fields[6])
-		util, _ := strconv.Atoi(fields[7])
-		gpus = append(gpus, GPU{
-			Index:       idx,
-			Name:        fields[1],
-			TempC:       temp,
-			PowerW:      power,
-			PowerLimitW: powerLimit,
-			ClockMHz:    clock,
-			MemClockMHz: memClock,
-			UtilPct:     util,
-		})
-	}
-	return gpus, nil
 }
 
-// setPowerLimit applies a power cap via nvidia-smi -pl, the one OC-adjacent
-// control that works identically (and safely) on both Linux and Windows
-// without NVAPI/ADLX. Clock-offset control is a separate, platform-specific
-// path (NVAPI on Windows, nvidia-settings/ADLX elsewhere) not yet wired up.
-func setPowerLimit(gpuIndex, watts int) error {
-	cmd := exec.Command("nvidia-smi", "-i", strconv.Itoa(gpuIndex), "-pl", strconv.Itoa(watts))
-	out, err := cmd.CombinedOutput()
+func run(args []string, stdout io.Writer) error {
+	cmd := "run"
+	if len(args) > 0 {
+		cmd, args = args[0], args[1:]
+	}
+	switch cmd {
+	case "run":
+		return serve(stdout)
+	case "token":
+		return tokenCmd(args, stdout)
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, usage)
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
+	}
+}
+
+func openLayout() (dataLayout, error) {
+	root, err := defaultDataDir()
 	if err != nil {
-		return fmt.Errorf("set power limit failed: %w (output: %s)", err, string(out))
+		return dataLayout{}, err
+	}
+	layout := newLayout(root)
+	return layout, layout.prepare()
+}
+
+func tokenCmd(args []string, stdout io.Writer) error {
+	layout, err := openLayout()
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(args) == 0:
+		tok, _, err := ensureToken(layout.TokenFile)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, tok)
+	case len(args) == 1 && args[0] == "rotate":
+		tok, err := rotateToken(layout.TokenFile)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, tok)
+		fmt.Fprintln(os.Stderr, "New token written. The old one no longer works; sign in again with this one.")
+	default:
+		return fmt.Errorf("usage: fleet-agent token [rotate]")
 	}
 	return nil
 }
 
-func statusHandler(w http.ResponseWriter, r *http.Request) {
-	gpus, err := collectGPUs()
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return false
 	}
-	hostname, _ := os.Hostname()
-	resp := Status{Hostname: hostname, GPUs: gpus}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
-func commandHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
-		return
-	}
-	var cmd Command
-	if err := json.NewDecoder(r.Body).Decode(&cmd); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	switch cmd.Action {
-	case "set_power_limit":
-		if err := setPowerLimit(cmd.GPUIndex, cmd.Watts); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Write([]byte(`{"ok":true}`))
-	default:
-		http.Error(w, "unknown action: "+cmd.Action, http.StatusBadRequest)
-	}
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-func main() {
-	addr := ":9400"
+func serve(stdout io.Writer) error {
+	addr := defaultAddr
 	if v := os.Getenv("FLEET_AGENT_ADDR"); v != "" {
 		addr = v
 	}
-	if err := initRegistry(); err != nil {
-		log.Fatalf("loading miner profiles: %v", err)
-	}
-
-	webFS, err := fs.Sub(webUI, "web")
+	layout, err := openLayout()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	http.Handle("/", http.FileServer(http.FS(webFS)))
+	srv, err := newServer(layout)
+	if err != nil {
+		return err
+	}
+	token, created, err := ensureToken(layout.TokenFile)
+	if err != nil {
+		return err
+	}
 
-	http.HandleFunc("/status", statusHandler)
-	http.HandleFunc("/command", commandHandler)
-	http.HandleFunc("/profiles", profilesHandler)
-	http.HandleFunc("/flightsheet/render", renderHandler)
-	http.HandleFunc("/flightsheet/apply", applyHandler)
-	http.HandleFunc("/flightsheet/stop", stopHandler)
-	http.HandleFunc("/flightsheet/running", runningHandler)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	httpSrv := &http.Server{
+		Handler:           srv.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+	}
 
-	log.Printf("fleet agent listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	log.Printf("fleet agent listening on http://%s", ln.Addr())
+	log.Printf("data folder: %s (put miners in %s)", layout.Root, layout.MinersDir)
+	if created {
+		log.Printf("created a new access token in %s", layout.TokenFile)
+	}
+	if !isLoopbackAddr(ln.Addr().String()) {
+		log.Printf("WARNING: listening beyond this machine over plain HTTP. The access token and everything you send cross the network unencrypted. Use it only on a network you trust, or keep the default %s and reach the agent through an SSH tunnel.", defaultAddr)
+	}
+	if isTerminal(os.Stdout) {
+		fmt.Fprintf(stdout, "\nSign in: http://%s/#token=%s\n(or run `fleet-agent token` any time)\n\n", signInHost(ln.Addr().String()), token)
+	} else {
+		log.Printf("run `fleet-agent token` on this machine to see the access token")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- httpSrv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err := httpSrv.Shutdown(shutdownCtx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = httpSrv.Close()
+		}
+		return err
+	}
+}
+
+// signInHost turns a listener address into something a person can open.
+func signInHost(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	ip := net.ParseIP(host)
+	if ip != nil && ip.IsUnspecified() {
+		return net.JoinHostPort("<this-machine>", port)
+	}
+	return addr
 }

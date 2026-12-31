@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,82 @@ func TestPatchJSONFileCreatesMissingIntermediateObject(t *testing.T) {
 	pool := doc["pool"].(map[string]interface{})
 	if pool["wallet"] != "ADDR" || pool["url"] != "wss://x" {
 		t.Errorf("pool section not built correctly: %v", pool)
+	}
+}
+
+func TestPatchJSONFileKeepsNumbersAndUrlsAsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "appsettings.json")
+	if err := os.WriteFile(path, []byte(`{"big": 12345678901234567890, "ratio": 1.50, "n": 1e3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := patchJSONFile(path, map[string]string{"pool.url": "wss://h/ws?a=1&b=<2>"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{"12345678901234567890", "1.50", "1e3", "wss://h/ws?a=1&b=<2>"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%q was rewritten:\n%s", want, data)
+		}
+	}
+}
+
+func TestPatchJSONFileWritesThroughASymlink(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.json")
+	link := filepath.Join(dir, "link.json")
+	if err := os.WriteFile(real, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := patchJSONFile(link, map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink was replaced by a regular file")
+	}
+	if data, _ := os.ReadFile(real); !strings.Contains(string(data), `"a": "b"`) {
+		t.Errorf("target not patched: %s", data)
+	}
+}
+
+func TestPatchJSONFileLeavesAnUnusableFileUntouched(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"broken":  `{"a": `,
+		"array":   `[1,2]`,
+		"null":    `null`,
+		"scalar":  `{"pool": "text"}`, // pool.url would need pool to be an object
+		"trailer": `{"a":1} {"b":2}`,
+	} {
+		path := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		patch := map[string]string{"x": "y"}
+		if name == "scalar" {
+			patch = map[string]string{"pool.url": "u"}
+		}
+		err := patchJSONFile(path, patch)
+		after, _ := os.ReadFile(path)
+		if err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+		if string(after) != content {
+			t.Errorf("%s: file was modified: %q", name, after)
+		}
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".fleet-patch-*"))
+	if len(leftovers) != 0 {
+		t.Errorf("temp files left behind: %v", leftovers)
+	}
+	if err := patchJSONFile(filepath.Join(dir, "missing.json"), map[string]string{"a": "b"}); err == nil {
+		t.Error("missing file should be an error")
+	}
+	if err := patchJSONFile(dir, map[string]string{"a": "b"}); err == nil {
+		t.Error("a directory should be an error")
 	}
 }
