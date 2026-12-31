@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kkevarms/fleet-manager/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/internal/fsperm"
 	"github.com/kkevarms/fleet-manager/internal/httpx"
 )
 
@@ -194,7 +195,7 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case "cli_args":
-		if err := checkRunnable(paths.Binary); err != nil {
+		if err := fsperm.CheckRunnable(paths.Binary); err != nil {
 			if os.IsNotExist(err) {
 				writeError(w, conflict("%s is not installed: put %s at %s, then apply again", profile.DisplayName, filepath.Base(paths.Binary), paths.Binary))
 				return
