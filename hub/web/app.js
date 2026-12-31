@@ -25,9 +25,10 @@ class ApiError extends Error {
 
 async function api(method, url, body) {
   const opts = { method, headers: {}, credentials: "same-origin" };
-  if (body !== undefined) {
+  if (method !== "GET") {
+    // always JSON, even an empty object: the hub refuses anything else
     opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
+    opts.body = JSON.stringify(body === undefined ? {} : body);
   }
   let r;
   try {
@@ -49,6 +50,9 @@ async function api(method, url, body) {
 // ---- screens ----------------------------------------------------------------
 
 let pollTimer = null;
+let generation = 0; // bumps when a signed-in period ends, so answers that arrive late are ignored
+let refreshing = false;
+let pointerDown = false; // the list is not rebuilt under a click that has started
 let current = null; // latest /api/state
 let profiles = [];
 const openDetails = new Set(); // rig ids whose GPU table is open
@@ -56,7 +60,10 @@ const openDetails = new Set(); // rig ids whose GPU table is open
 function show(name) {
   for (const s of ["loading", "setup", "login", "dash"]) $("screen-" + s).classList.toggle("hidden", s !== name);
   $("signOut").classList.toggle("hidden", name !== "dash");
-  if (name !== "dash") stopPolling();
+  if (name !== "dash") {
+    stopPolling();
+    generation++;
+  }
 }
 
 function stopPolling() {
@@ -79,6 +86,7 @@ function toast(msg) {
 
 // Leave nothing sensitive in the page once nobody is signed in.
 function clearEverything() {
+  generation++;
   current = null;
   profiles = [];
   openDetails.clear();
@@ -86,6 +94,8 @@ function clearEverything() {
   for (const i of document.querySelectorAll("input")) i.value = "";
   $("rigs").replaceChildren();
   $("newRigs").replaceChildren();
+  $("openCodes").replaceChildren();
+  $("openCodesBox").classList.add("hidden");
   $("headline").textContent = "";
   $("aboutUrl").textContent = "";
   $("aboutFp").textContent = "";
@@ -117,23 +127,56 @@ async function start() {
 
 async function enterDashboard() {
   show("dash");
+  const gen = generation;
   try {
     profiles = await api("GET", "/api/profiles");
   } catch (e) { if (e.status !== 401) banner(e.message); }
+  if (gen !== generation) return;
   await refresh();
+  if (gen !== generation) return;
   stopPolling();
   pollTimer = setInterval(refresh, 3000);
 }
 
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  const gen = generation;
   try {
     const s = await api("GET", "/api/state");
+    if (gen !== generation) return; // signed out while this was on its way
+    if (!s || typeof s !== "object" || !Array.isArray(s.rigs)) throw new ApiError("The hub sent something this page does not understand.", 0);
     banner("");
     render(s);
   } catch (e) {
-    if (e.status !== 401) banner(e.message);
+    if (gen === generation && e.status !== 401) banner(e.message);
+  } finally {
+    refreshing = false;
   }
 }
+
+document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+for (const ev of ["pointerup", "pointercancel", "dragend"]) document.addEventListener(ev, () => { pointerDown = false; }, true);
+
+// The page polls in the background, which does not count as the owner being
+// there. Real clicks and keys tell the hub so (at most once a minute), which is
+// what keeps the session from going idle.
+let lastPing = 0;
+function ping() {
+  const now = Date.now();
+  if (now - lastPing < 60000 || !pollTimer) return;
+  lastPing = now;
+  api("POST", "/api/activity").catch(() => {});
+}
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, ping, true);
+
+// busy() ignores a second press while the first is still being handled.
+async function busy(btn, fn) {
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try { return await fn(); } finally { btn.disabled = false; }
+}
+const acting = new Set(); // rig actions in flight, so a double click sends one
 
 // ---- forms: setup, login, logout ------------------------------------------------
 
@@ -198,20 +241,42 @@ function render(s) {
 
   const pending = s.rigs.filter((r) => r.state === "pending");
   const accepted = s.rigs.filter((r) => r.state === "accepted");
-  $("newRigs").replaceChildren(...pending.map(newRigCard));
-  $("rigs").replaceChildren(...accepted.map(rigCard));
   $("rigsTitle").classList.toggle("hidden", accepted.length === 0);
   $("empty").classList.toggle("hidden", s.rigs.length !== 0);
+  if (pointerDown) return; // rebuilding now would swallow the click that has started; the next poll catches up
+
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+  $("newRigs").replaceChildren(...pending.map(newRigCard));
+  $("rigs").replaceChildren(...accepted.map(rigCard));
+  const codes = s.enrollments || [];
+  $("openCodesBox").classList.toggle("hidden", codes.length === 0);
+  $("openCodes").replaceChildren(...codes.map(codeRow));
+  if (focused) {
+    const again = document.querySelector('[data-key="' + CSS.escape(focused) + '"]');
+    if (again) again.focus();
+  }
+}
+
+function codeRow(c) {
+  const mins = Math.max(0, Math.round((new Date(c.expires).getTime() - Date.now()) / 60000));
+  const key = c.id + ":revoke";
+  return h("div", { class: "joiner row" },
+    h("p", {}, "Join code for " + c.uses_left + (c.uses_left === 1 ? " more rig" : " more rigs") + ", ends in " + mins + " min"),
+    h("button", { type: "button", class: "quiet", "data-key": key, disabled: acting.has(key), onclick: () => actOn(key, "/api/enrollments/" + encodeURIComponent(c.id) + "/revoke", {}, "Join code cancelled.") }, "Cancel code"));
 }
 
 function newRigCard(r) {
   const who = r.host.hostname || "A computer";
-  const where = [r.host.os && r.host.arch ? r.host.os + " " + r.host.arch : "", r.remote ? "from " + r.remote : ""].filter(Boolean).join(" · ");
+  const where = [r.host.os && r.host.arch ? r.host.os + " " + r.host.arch : "", r.remote ? "from " + r.remote : "", "joined " + ago(r.joined)].filter(Boolean).join(" · ");
+  const acceptKey = r.id + ":accept";
   return h("div", { class: "card joiner" },
-    h("p", {}, h("strong", {}, who), " wants to join your fleet.", where ? h("br") : null, where ? h("span", { class: "muted" }, where) : null),
+    h("div", {},
+      h("p", {}, h("strong", {}, who), " wants to join your fleet."),
+      h("p", { class: "muted" }, where),
+      h("p", {}, "Pairing code ", h("strong", { class: "mono" }, r.pairing_code), ". It must match the code ", h("code", {}, "fleet-agent join"), " printed on that computer. Accept only if it does.")),
     h("div", { class: "buttons" },
-      h("button", { type: "button", class: "quiet", onclick: () => confirmRemove(r, "Reject this rig?", "It will be forgotten and its key stops working.") }, "Reject"),
-      h("button", { type: "button", class: "primary", onclick: () => act(r, "accept", null, "Accepted. It is part of your fleet now.") }, "Accept"),
+      h("button", { type: "button", class: "quiet", "data-key": r.id + ":reject", onclick: () => confirmRemove(r, "Reject this rig?", "It will be forgotten and its key stops working.") }, "Reject"),
+      h("button", { type: "button", class: "primary", "data-key": acceptKey, disabled: acting.has(acceptKey), onclick: () => act(r, "accept", null, "Accepted. It is part of your fleet now.") }, "Accept"),
     ));
 }
 
@@ -230,7 +295,8 @@ function rigCard(r) {
   const sub = [r.host.hostname, r.host.os && r.host.arch ? r.host.os + " " + r.host.arch : "", r.host.agent_version ? "agent " + r.host.agent_version : ""].filter(Boolean).join(" · ");
 
   const planLine = r.plan
-    ? h("div", { class: "plan" }, "Plan: ", h("strong", {}, r.plan.miner), " on ", r.plan.algo, " at ", r.plan.pool_url)
+    ? h("div", { class: "plan" }, "Plan: ", h("strong", {}, r.plan.miner), " on ", r.plan.algo, " at ", r.plan.pool_url,
+        r.plan_managed ? h("div", { class: "muted" }, "The agent only edits this miner's config; restart the miner on the rig to use the new settings.") : null)
     : (r.health === "idle" ? h("div", { class: "plan muted" }, "No mining plan yet. Press Set up mining to start.") : null);
 
   const cmds = r.commands.length
@@ -256,11 +322,11 @@ function rigCard(r) {
     planLine,
     cmds,
     h("div", { class: "rig-actions" },
-      h("button", { type: "button", class: "primary", onclick: () => openPlan(r) }, r.plan ? "Change mining" : "Set up mining"),
-      h("button", { type: "button", onclick: () => act(r, "stop", {}, "Stop sent. The rig stops within a few seconds.") }, "Stop mining"),
-      h("button", { type: "button", onclick: () => openPower(r), disabled: r.gpus.length === 0 }, "Power limit"),
-      h("button", { type: "button", class: "quiet", onclick: () => openRename(r) }, "Rename"),
-      h("button", { type: "button", class: "quiet", onclick: () => confirmRemove(r, "Remove " + r.name + "?", "The rig is forgotten and can no longer talk to the hub. Miners already running on it keep running until you stop them there.") }, "Remove")),
+      h("button", { type: "button", class: "primary", "data-key": r.id + ":plan", onclick: () => openPlan(r) }, r.plan ? "Change mining" : "Set up mining"),
+      h("button", { type: "button", "data-key": r.id + ":stop", disabled: acting.has(r.id + ":stop"), onclick: () => act(r, "stop", {}, "Stop sent. The rig stops within a few seconds.") }, "Stop mining"),
+      h("button", { type: "button", "data-key": r.id + ":power", onclick: () => openPower(r), disabled: r.gpus.length === 0 }, "Power limit"),
+      h("button", { type: "button", class: "quiet", "data-key": r.id + ":rename", onclick: () => openRename(r) }, "Rename"),
+      h("button", { type: "button", class: "quiet", "data-key": r.id + ":remove", onclick: () => confirmRemove(r, "Remove " + r.name + "?", "The rig is forgotten and can no longer talk to the hub. Miners already running on it keep running until you stop them there.") }, "Remove")),
     gpuTable);
 }
 
@@ -273,13 +339,22 @@ function commandLine(c) {
   return c.title + " — " + state + (c.detail && c.state === "failed" ? ": " + c.detail : "");
 }
 
-// act() runs a rig action and refreshes. All errors surface as a banner/toast.
-async function act(r, action, body, doneMessage) {
+// actOn() runs one dashboard action. A second press of the same button while
+// the first is still on its way does nothing.
+async function actOn(key, url, body, doneMessage) {
+  if (acting.has(key)) return;
+  acting.add(key);
+  const gen = generation;
   try {
-    await api("POST", "/api/rigs/" + encodeURIComponent(r.id) + "/" + action, body === null ? undefined : body);
-    if (doneMessage) toast(doneMessage);
-  } catch (e) { if (e.status !== 401) toast(e.message); }
-  await refresh();
+    await api("POST", url, body);
+    if (doneMessage && gen === generation) toast(doneMessage);
+  } catch (e) { if (e.status !== 401 && gen === generation) toast(e.message); }
+  finally { acting.delete(key); }
+  if (gen === generation) await refresh();
+}
+
+function act(r, action, body, doneMessage) {
+  return actOn(r.id + ":" + action, "/api/rigs/" + encodeURIComponent(r.id) + "/" + action, body === null ? {} : body, doneMessage);
 }
 
 // ---- dialogs --------------------------------------------------------------------
@@ -309,7 +384,7 @@ $("addRig").addEventListener("click", () => {
   $("dlgAdd").showModal();
 });
 $("dlgAdd").addEventListener("close", () => { $("addCommand").value = ""; });
-$("addMake").addEventListener("click", async () => {
+$("addMake").addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
   $("addError").textContent = "";
   try {
     const r = await api("POST", "/api/enrollments", { uses: Number($("addUses").value), minutes: 60 });
@@ -319,8 +394,9 @@ $("addMake").addEventListener("click", async () => {
     $("addStep2").classList.remove("hidden");
     $("addCommand").focus();
     $("addCommand").select();
+    refresh();
   } catch (e) { $("addError").textContent = e.message; }
-});
+}));
 $("addCopy").addEventListener("click", async () => {
   const box = $("addCommand");
   box.select();
@@ -369,8 +445,9 @@ function closePlan() {
 }
 $("planCancel").addEventListener("click", closePlan);
 $("dlgPlan").addEventListener("close", () => { for (const id of ["planWallet2", "planToken"]) $(id).value = ""; });
-$("planForm").addEventListener("submit", async (ev) => {
+$("planForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
+  busy(ev.submitter || $("planForm").querySelector("button[type=submit]"), async () => {
   $("planError").textContent = "";
   const plan = {
     miner: $("planMiner").value,
@@ -385,6 +462,7 @@ $("planForm").addEventListener("submit", async (ev) => {
   closePlan();
   toast("Sent. The rig starts mining within a few seconds.");
   await refresh();
+  });
 });
 
 // Power limit
@@ -402,8 +480,9 @@ $("powerGpu").addEventListener("change", () => {
   const g = powerRig && powerRig.gpus.find((x) => String(x.index) === $("powerGpu").value);
   if (g) $("powerWatts").value = Math.round(g.power_limit_w);
 });
-$("powerForm").addEventListener("submit", async (ev) => {
+$("powerForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
+  busy(ev.submitter || $("powerForm").querySelector("button[type=submit]"), async () => {
   $("powerError").textContent = "";
   try {
     await api("POST", "/api/rigs/" + encodeURIComponent(powerRig.id) + "/power", { gpu_index: Number($("powerGpu").value), watts: Number($("powerWatts").value) });
@@ -411,6 +490,7 @@ $("powerForm").addEventListener("submit", async (ev) => {
   $("dlgPower").close();
   toast("Sent to the rig.");
   await refresh();
+  });
 });
 
 // Rename
@@ -423,13 +503,15 @@ function openRename(r) {
   $("renameInput").select();
 }
 $("renameCancel").addEventListener("click", () => $("dlgRename").close());
-$("renameForm").addEventListener("submit", async (ev) => {
+$("renameForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
+  busy(ev.submitter || $("renameForm").querySelector("button[type=submit]"), async () => {
   try {
     await api("POST", "/api/rigs/" + encodeURIComponent(renameRig.id) + "/rename", { name: $("renameInput").value });
   } catch (e) { $("renameError").textContent = e.message; return; }
   $("dlgRename").close();
   await refresh();
+  });
 });
 
 start();

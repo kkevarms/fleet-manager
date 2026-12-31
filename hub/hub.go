@@ -2,9 +2,11 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,11 +38,13 @@ type hub struct {
 	st          *store
 	registry    *minerconfig.Registry
 	sessions    *sessionStore
-	guard       *throttle // setup, login and enrollment guesses
+	guard       *throttle // setup and sign-in guesses
+	joinGuard   *throttle // join-code guesses
 	advertise   string    // https://host:port that rigs and the join code use
 	fingerprint string
 	static      http.Handler
 	now         func() time.Time
+	minSyncGap  time.Duration // closest two check-ins from one rig may be
 	authLog     *rateLimitedLog
 
 	mu sync.Mutex // guards rt
@@ -60,6 +64,7 @@ type cmdRecord struct {
 
 type rigRuntime struct {
 	lastSeen time.Time
+	lastCall time.Time // wall clock of the last check-in, for the rate limit
 	status   proto.Status
 	cmds     []*cmdRecord
 }
@@ -78,10 +83,12 @@ func newHub(st *store, advertise, fingerprint string) (*hub, error) {
 		registry:    reg,
 		sessions:    newSessionStore(),
 		guard:       newThrottle(),
+		joinGuard:   newThrottle(),
 		advertise:   advertise,
 		fingerprint: fingerprint,
 		static:      http.FileServer(http.FS(webFS)),
 		now:         time.Now,
+		minSyncGap:  500 * time.Millisecond,
 		authLog:     newRateLimitedLog(),
 		rt:          map[string]*rigRuntime{},
 	}, nil
@@ -165,9 +172,11 @@ func (h *hub) handler() http.Handler {
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("POST /api/logout", h.handleLogout)
+	admin.HandleFunc("POST /api/activity", h.handleActivity)
 	admin.HandleFunc("GET /api/state", h.handleState)
 	admin.HandleFunc("GET /api/profiles", h.handleProfiles)
 	admin.HandleFunc("POST /api/enrollments", h.handleNewEnrollment)
+	admin.HandleFunc("POST /api/enrollments/{id}/revoke", h.handleRevokeEnrollment)
 	admin.HandleFunc("POST /api/rigs/{id}/accept", h.handleAccept)
 	admin.HandleFunc("POST /api/rigs/{id}/rename", h.handleRename)
 	admin.HandleFunc("POST /api/rigs/{id}/remove", h.handleRemove)
@@ -222,32 +231,57 @@ func (h *hub) epoch() string {
 
 func (h *hub) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write := r.Method != http.MethodGet && r.Method != http.MethodHead
 		c, err := r.Cookie(sessionCookie)
-		if err != nil || !h.sessions.valid(c.Value, h.epoch()) {
+		// Something the owner did (not the page polling) keeps the session from going idle.
+		if err != nil || !h.sessions.valid(c.Value, h.epoch(), write) {
 			h.authLog.printf("auth: rejected %s %s from %s: no valid session", quote(r.Method), quote(r.URL.Path), clientKey(r))
 			httpx.WriteErr(w, http.StatusUnauthorized, "sign in required")
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && !sameOrigin(r) {
-			httpx.WriteErr(w, http.StatusForbidden, "this request did not come from the dashboard page")
-			return
+		if write {
+			if !sameOrigin(r) {
+				httpx.WriteErr(w, http.StatusForbidden, "this request did not come from the dashboard page")
+				return
+			}
+			// Always JSON, even when there is nothing to say: a web page on
+			// another site cannot send that without a CORS preflight.
+			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+				httpx.WriteErr(w, http.StatusUnsupportedMediaType, "send the request as Content-Type: application/json")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 // advertiseURL builds the https://host:port rigs should use, from the listen
-// address and an optional operator-chosen host.
-func advertiseURL(listen, host string) (string, error) {
-	_, port, err := net.SplitHostPort(listen)
+// address and an optional operator-chosen name (FLEET_HUB_ADVERTISE: a host, a
+// host:port, or a URL).
+func advertiseURL(listen, override string) (string, error) {
+	listenHost, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return "", err
 	}
-	if host == "" {
-		host, err = guessLANAddress()
-		if err != nil {
+	host := strings.TrimSpace(override)
+	host = strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+	host = strings.TrimSuffix(host, "/")
+	switch {
+	case host == "":
+		// listening on one specific address: that is the address to use
+		if ip := net.ParseIP(listenHost); listenHost != "" && (ip == nil || !ip.IsUnspecified()) {
+			host = listenHost
+		} else if host, err = guessLANAddress(); err != nil {
 			return "", err
 		}
+	default:
+		if h, p, splitErr := net.SplitHostPort(host); splitErr == nil {
+			host, port = h, p
+		}
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || strings.ContainsAny(host, " \t/\\?#@") {
+		return "", fmt.Errorf("FLEET_HUB_ADVERTISE %q is not a host name or address", override)
 	}
 	return "https://" + net.JoinHostPort(host, port), nil
 }
@@ -289,3 +323,16 @@ func logSafe(s string) string {
 }
 
 var _ = minerconfig.NewRegistry
+
+// writeHubError answers err. A deliberate error (*httpx.Error) is shown as it
+// is; anything else is an internal failure whose detail (a file path, say) goes
+// to the log, not to whoever asked.
+func writeHubError(w http.ResponseWriter, err error) {
+	var he *httpx.Error
+	if errors.As(err, &he) {
+		httpx.WriteError(w, err)
+		return
+	}
+	log.Printf("hub: internal error: %v", err)
+	httpx.WriteErr(w, http.StatusInternalServerError, "the hub hit an internal problem; see its log")
+}

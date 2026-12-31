@@ -94,8 +94,13 @@ func TestFilesOwnedByAnotherUserAreRefused(t *testing.T) {
 	f := filepath.Join(dir, "secret")
 	os.WriteFile(f, []byte("x"), 0o600)
 	mustChown(t, f, nobody)
-	if err := CheckSecretFile(f, "fix"); err == nil || !strings.Contains(err.Error(), "uid") {
+	err := CheckSecretFile(f, "run: chmod 600 "+f)
+	if err == nil || !strings.Contains(err.Error(), "uid") {
 		t.Errorf("secret owned by another user accepted: %v", err)
+	}
+	// the owner is what is wrong, so the caller's mode fix would be a red herring
+	if err != nil && strings.Contains(err.Error(), "chmod") {
+		t.Errorf("an ownership problem was met with a chmod hint: %v", err)
 	}
 }
 

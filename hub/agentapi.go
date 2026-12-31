@@ -21,8 +21,11 @@ func cleanText(s string, max int) string {
 	if !utf8.ValidString(s) {
 		s = strings.ToValidUTF8(s, "?")
 	}
+	// Controls and invisible format characters (bidi overrides, zero-width
+	// joiners, line separators) go: they let a name reorder or hide the text
+	// around it.
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Co, unicode.Cs, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r
@@ -35,6 +38,20 @@ func cleanText(s string, max int) string {
 		}
 	}
 	return s
+}
+
+// clamp keeps a reported number inside what a real card could say, so one rig
+// cannot send values (1e308 W) that break the totals on everybody's dashboard.
+func clamp(v, lo, hi float64) float64 {
+	switch {
+	case v != v: // NaN
+		return lo
+	case v < lo:
+		return lo
+	case v > hi:
+		return hi
+	}
+	return v
 }
 
 func cleanHost(h proto.Host) proto.Host {
@@ -53,6 +70,13 @@ func cleanStatus(s proto.Status) proto.Status {
 			break
 		}
 		g.Name = cleanText(g.Name, 100)
+		g.Index = int(clamp(float64(g.Index), 0, 63))
+		g.TempC = clamp(g.TempC, -50, 200)
+		g.PowerW = clamp(g.PowerW, 0, 5000)
+		g.PowerLimitW = clamp(g.PowerLimitW, 0, 5000)
+		g.ClockMHz = int(clamp(float64(g.ClockMHz), 0, 10000))
+		g.MemClockMHz = int(clamp(float64(g.MemClockMHz), 0, 50000))
+		g.UtilPct = int(clamp(float64(g.UtilPct), 0, 100))
 		out.GPUs = append(out.GPUs, g)
 	}
 	for i, m := range s.Miners {
@@ -74,7 +98,7 @@ func (h *hub) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := clientKey(r)
-	if ok, wait := h.guard.allow(key); !ok {
+	if ok, wait := h.joinGuard.attempt(key); !ok {
 		tooMany(w, wait)
 		return
 	}
@@ -132,13 +156,12 @@ func (h *hub) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if e, ok := err.(*httpx.Error); ok && e.Status == http.StatusForbidden {
-			h.guard.failed(key)
 			h.authLog.printf("auth: bad join code from %s", key)
 		}
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
-	h.guard.succeeded(key)
+	h.joinGuard.forgive(key)
 	log := logSafe(host.Hostname)
 	h.audit(r, "rig %s (%s) asked to join as %s", resp.RigID, log, proto.StatePending)
 	httpx.WriteJSON(w, http.StatusOK, resp)
@@ -169,6 +192,15 @@ func (h *hub) authRig(w http.ResponseWriter, r *http.Request) (rig rigRecord, ok
 	return rig, true
 }
 
+// commandTTL is how long a command may wait for a rig that is not checking in.
+// Past that it is dropped (and shown as failed): a rig that comes back days
+// later must not suddenly run an old stop or an old plan.
+const commandTTL = 30 * time.Minute
+
+// redeliverAfter is how long a command may stay "sent" without an answer before
+// the hub offers it again.
+const redeliverAfter = 90 * time.Second
+
 // handleSync is the rig's check-in: it reports status and command results, and
 // receives the commands queued for it.
 func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +218,15 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	rt := h.runtimeFor(rig.ID)
+	// A rig has no reason to call more than a few times a second; a faster one
+	// is broken or hostile, and answering costs the hub real work.
+	if h.minSyncGap > 0 && !rt.lastCall.IsZero() && time.Since(rt.lastCall) < h.minSyncGap {
+		h.mu.Unlock()
+		w.Header().Set("Retry-After", "1")
+		httpx.WriteErr(w, http.StatusTooManyRequests, "calling too often; wait a few seconds between check-ins")
+		return
+	}
+	rt.lastCall = time.Now()
 	rt.lastSeen = now
 	rt.status = status
 	var applied []*cmdRecord
@@ -208,12 +249,20 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []proto.Command
 	if rig.State == proto.StateAccepted {
-		for _, c := range rt.cmds {
-			if len(out) >= 5 {
-				break
-			}
-			stale := c.State == "sent" && now.Sub(c.Sent) > 90*time.Second // the rig never answered
-			if c.State == "queued" || stale {
+		for i, c := range rt.cmds {
+			switch {
+			case c.State == "queued" && now.Sub(c.Created) > commandTTL:
+				c.State, c.Done = "failed", now
+				c.Detail = "the rig did not check in for " + commandTTL.String() + ", so this was dropped; send it again"
+			case c.State == "sent" && now.Sub(c.Sent) > redeliverAfter:
+				if finishedAfter(rt.cmds[i+1:]) { // the rig has since done something newer: do not run this over it
+					c.State, c.Done = "failed", now
+					c.Detail = "no answer from the rig, and a newer command has run since"
+				} else if len(out) < 5 {
+					c.Sent = now
+					out = append(out, c.Cmd)
+				}
+			case c.State == "queued" && len(out) < 5:
 				c.State, c.Sent = "sent", now
 				out = append(out, c.Cmd)
 			}
@@ -221,14 +270,17 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 
-	// remember what is now running on the rig, and keep its host details fresh
-	if len(applied) > 0 || host != rig.Host {
-		h.st.update(func(s *state) error {
+	// Remember what is now running on the rig. Only a rig the owner has
+	// accepted may change the details the dashboard shows for it, and the file
+	// is written only when something really changed.
+	hostChanged := rig.State == proto.StateAccepted && host.Hostname != "" && host != rig.Host
+	if len(applied) > 0 || hostChanged {
+		err := h.st.update(func(s *state) error {
 			rg := s.rig(rig.ID)
 			if rg == nil {
 				return nil
 			}
-			if host.Hostname != "" {
+			if hostChanged {
 				rg.Host = host
 			}
 			for _, c := range applied {
@@ -242,6 +294,19 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		})
+		if err != nil {
+			h.authLog.printf("could not save the hub's state after a check-in from rig %s: %v", quote(rig.ID), err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, proto.SyncResponse{State: rig.State, Commands: out, PollSeconds: pollSeconds})
+}
+
+// finishedAfter reports whether any of cmds has an answer already.
+func finishedAfter(cmds []*cmdRecord) bool {
+	for _, c := range cmds {
+		if c.State == "ok" || c.State == "failed" {
+			return true
+		}
+	}
+	return false
 }

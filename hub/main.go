@@ -99,41 +99,94 @@ func printSetupCode(w io.Writer, code string) {
 // ensureSetupCode makes a setup code if the hub has no password yet and no
 // code. It returns the new code, or "" when nothing was needed.
 func ensureSetupCode(st *store) (string, error) {
-	code := ""
-	err := st.update(func(s *state) error {
-		if s.Admin == nil && s.SetupCodeHash == "" {
-			code = newSetupCode()
-			s.SetupCodeHash = setupCodeHash(code)
+	var needed bool
+	st.view(func(s *state) { needed = s.Admin == nil && s.SetupCode == nil })
+	if !needed {
+		return "", nil
+	}
+	code := newSetupCode()
+	secret, err := newSetupSecret(code)
+	if err != nil {
+		return "", err
+	}
+	made := false
+	err = st.update(func(s *state) error {
+		if s.Admin == nil && s.SetupCode == nil {
+			s.SetupCode = secret
+			made = true
 		}
 		return nil
 	})
-	return code, err
+	if err != nil || !made {
+		return "", err
+	}
+	return code, nil
+}
+
+// existingStore opens the hub's data without creating anything: a command that
+// quietly made a fresh folder (wrong user, a typo in FLEET_HUB_DATA) would
+// change a hub nobody is running and print a code that does not work.
+func existingStore() (*store, string, error) {
+	dir, err := dataDir()
+	if err != nil {
+		return nil, "", err
+	}
+	path := filepath.Join(dir, "hub.json")
+	if _, err := os.Stat(path); err != nil {
+		return nil, "", fmt.Errorf("there is no hub data at %s.\nStart fleet-hub once first. If your hub keeps its data somewhere else (another user, or FLEET_HUB_DATA), run this the same way as the hub.", dir)
+	}
+	if err := fsperm.CheckPrivateDir(dir); err != nil {
+		return nil, "", err
+	}
+	st, err := openStore(path)
+	return st, dir, err
 }
 
 func setupCodeCmd(stdout io.Writer, reset bool) error {
-	dir, err := prepareDir()
+	st, dir, err := existingStore()
 	if err != nil {
 		return err
 	}
-	st, err := openStore(filepath.Join(dir, "hub.json"))
+	code := newSetupCode()
+	secret, err := newSetupSecret(code)
 	if err != nil {
 		return err
 	}
-	var code string
-	err = st.update(func(s *state) error {
-		if s.Admin != nil && !reset {
-			return errors.New("this hub already has a password. To choose a new one, run: fleet-hub reset-password")
+	// The running hub and this command both rewrite the same file with no lock
+	// between them, so check that the change stuck and try again if the hub's
+	// own save landed on top of it.
+	for try := 0; try < 4; try++ {
+		err = st.update(func(s *state) error {
+			if s.Admin != nil && !reset {
+				return errors.New("this hub already has a password. To choose a new one, run: fleet-hub reset-password")
+			}
+			s.Admin = nil // forgets the password and, with it, every signed-in browser
+			s.SetupCode = secret
+			if reset {
+				s.Enrollments = nil // join codes made before the reset must not outlive it
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		s.Admin = nil // forgets the password and, with it, every signed-in browser
-		code = newSetupCode()
-		s.SetupCodeHash = setupCodeHash(code)
-		return nil
-	})
-	if err != nil {
-		return err
+		time.Sleep(150 * time.Millisecond)
+		fresh, err := openStore(filepath.Join(dir, "hub.json"))
+		if err != nil {
+			return err
+		}
+		stuck := false
+		fresh.view(func(s *state) { stuck = s.Admin == nil && s.SetupCode != nil && s.SetupCode.Hash == secret.Hash })
+		if stuck {
+			fmt.Fprintf(stdout, "Hub data: %s\n", dir)
+			printSetupCode(stdout, code)
+			if reset {
+				fmt.Fprint(stdout, "The old password no longer works, every browser was signed out, and every open join code was cancelled.\nRigs that already joined stay paired: check the dashboard for any you do not recognise and remove them.\n")
+			}
+			return nil
+		}
 	}
-	printSetupCode(stdout, code)
-	return nil
+	return errors.New("the running hub kept overwriting this change; stop fleet-hub, run this again, then start it")
 }
 
 func fingerprintCmd(stdout io.Writer) error {
@@ -160,15 +213,8 @@ func (t tlsNoise) Write(p []byte) (int, error) {
 	return t.w.Write(p)
 }
 
-func advertiseHost(listen string) (url, host string, err error) {
-	want := os.Getenv("FLEET_HUB_ADVERTISE")
-	if want != "" {
-		if h, _, splitErr := net.SplitHostPort(want); splitErr == nil {
-			want = h
-		}
-		want = strings.Trim(want, "[]")
-	}
-	u, err := advertiseURL(listen, want)
+func advertiseHost(listen string) (advertise, host string, err error) {
+	u, err := advertiseURL(listen, os.Getenv("FLEET_HUB_ADVERTISE"))
 	if err != nil {
 		return "", "", err
 	}

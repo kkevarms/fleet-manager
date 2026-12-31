@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 )
@@ -35,18 +36,27 @@ func Unprocessable(format string, a ...any) error {
 	return New(http.StatusUnprocessableEntity, format, a...)
 }
 
+// WriteJSON answers with v as JSON. The body is built before anything is sent,
+// so a value that cannot be encoded gives a clean 500 instead of a "200 OK"
+// with an empty body.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("httpx: cannot encode a %d response: %v", status, err)
+		status, body = http.StatusInternalServerError, []byte(`{"error":"the response could not be built; see the server log"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	w.Write(append(body, '\n'))
 }
 
 func WriteErr(w http.ResponseWriter, status int, msg string) {
 	WriteJSON(w, status, map[string]string{"error": msg})
 }
 
-// WriteError answers err: its own status if it is an *Error, else 500 with a
-// generic message (the detail stays in the server's log, not in the response).
+// WriteError answers err: its own status if it is an *Error, else 500 with the
+// error's text. Use it only where the caller may see that text; the hub uses
+// its own variant that keeps internal detail in the log.
 func WriteError(w http.ResponseWriter, err error) {
 	var e *Error
 	if errors.As(err, &e) {

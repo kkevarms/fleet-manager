@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +80,8 @@ func newHubEnv(t *testing.T) *hubEnv {
 		t.Fatal(err)
 	}
 	clk := &clock{t: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)}
-	h.now, h.sessions.now, h.guard.now, h.authLog.now = clk.Now, clk.Now, clk.Now, clk.Now
+	h.now, h.sessions.now, h.guard.now, h.joinGuard.now, h.authLog.now = clk.Now, clk.Now, clk.Now, clk.Now, clk.Now
+	h.minSyncGap = 0 // tests check in as fast as they like; one test covers the limit
 	ts := httptest.NewTLSServer(h.handler())
 	t.Cleanup(ts.Close)
 	e := &hubEnv{t: t, h: h, st: st, ts: ts, clock: clk, setupCode: code, fp: fp}
@@ -118,33 +120,66 @@ func (r result) errText() string {
 
 func (e *hubEnv) do(c *http.Client, method, path string, body any, hdr map[string]string) result {
 	e.t.Helper()
+	r, err := e.try(c, method, path, body, hdr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return r
+}
+
+// try is do for goroutines other than the test's own: it returns the error
+// instead of failing the test.
+func (e *hubEnv) try(c *http.Client, method, path string, body any, hdr map[string]string) (result, error) {
 	var rd io.Reader
-	if raw, ok := body.([]byte); ok {
-		rd = bytes.NewReader(raw)
-	} else if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			e.t.Fatal(err)
-		}
+	switch b := body.(type) {
+	case []byte:
 		rd = bytes.NewReader(b)
+	case nil:
+		// The dashboard sends JSON even when it has nothing to say, and the hub
+		// insists on it for every change, so body-less writes get "{}".
+		if method != "GET" && method != "HEAD" {
+			rd = strings.NewReader("{}")
+		}
+	default:
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return result{}, err
+		}
+		rd = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, e.ts.URL+path, rd)
 	if err != nil {
-		e.t.Fatal(err)
+		return result{}, err
 	}
 	if rd != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range hdr {
-		req.Header.Set(k, v)
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		e.t.Fatal(err)
+		return result{}, err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
-	return result{resp.StatusCode, data, resp.Header}
+	return result{resp.StatusCode, data, resp.Header}, nil
+}
+
+// sessionCookie is the signed-in browser's session id.
+func (e *hubEnv) sessionCookie(c *http.Client) string {
+	e.t.Helper()
+	u, _ := url.Parse(e.ts.URL)
+	for _, ck := range c.Jar.Cookies(u) {
+		if ck.Name == sessionCookie {
+			return ck.Value
+		}
+	}
+	return ""
 }
 
 // signIn sets the hub up (first time) and signs the admin client in.

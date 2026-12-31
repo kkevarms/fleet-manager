@@ -1,6 +1,8 @@
 package httpx
 
 import (
+	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,5 +75,24 @@ func TestWriteErrorKeepsStatusForTypedErrors(t *testing.T) {
 	WriteError(w, BadRequest("x"))
 	if w.Code != 400 {
 		t.Errorf("%d", w.Code)
+	}
+}
+
+// A value that cannot be encoded must not turn into "200 OK" with a cut-off or
+// empty body that the page then fails to read.
+func TestWriteJSONOfSomethingUnencodableIsAnHonest500(t *testing.T) {
+	w := httptest.NewRecorder()
+	WriteJSON(w, http.StatusOK, map[string]float64{"watts": math.Inf(1)})
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", w.Code)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil || m["error"] == "" {
+		t.Errorf("body %q is not an error message: %v", w.Body.String(), err)
+	}
+	w = httptest.NewRecorder()
+	WriteJSON(w, http.StatusCreated, map[string]int{"a": 1})
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"a":1`) {
+		t.Errorf("a normal answer changed: %d %q", w.Code, w.Body.String())
 	}
 }

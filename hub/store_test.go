@@ -49,8 +49,41 @@ func TestSetupCodeFormat(t *testing.T) {
 		}
 		seen[c] = true
 	}
-	if setupCodeHash(" abcd-efgh jkmn ") != setupCodeHash("ABCD-EFGH-JKMN") {
-		t.Error("typed variants of a code must hash the same")
+}
+
+func TestSetupCodeIsStoredLikeAPassword(t *testing.T) {
+	a, err := newSetupSecret("ABCD-EFGH-JKMN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := newSetupSecret("ABCD-EFGH-JKMN")
+	if a.Salt == "" || a.Iter < 1 || a.Salt == b.Salt || a.Hash == b.Hash {
+		t.Errorf("a setup code needs its own salt and a slow hash: %+v", a)
+	}
+	for _, typed := range []string{"ABCD-EFGH-JKMN", " abcd-efgh jkmn ", "abcdefghjkmn"} {
+		if !a.verifySetupCode(typed) {
+			t.Errorf("%q should open a code made from ABCD-EFGH-JKMN", typed)
+		}
+	}
+	for _, typed := range []string{"", "ABCD-EFGH-JKMP", "ABCD-EFGH-JKMN-X"} {
+		if a.verifySetupCode(typed) {
+			t.Errorf("%q opened the wrong code", typed)
+		}
+	}
+	// the file holds neither the code nor a bare SHA-256 of it
+	e := newHubEnv(t)
+	raw := readFile(t, e.st.path)
+	if strings.Contains(raw, e.setupCode) || strings.Contains(raw, hashHex(normalizeSetupCode(e.setupCode))) {
+		t.Error("hub.json holds the setup code, or an unsalted hash of it")
+	}
+}
+
+func TestPasswordHashingIsSlowByDefault(t *testing.T) {
+	if defaultPBKDF2Iterations < 600_000 {
+		t.Errorf("PBKDF2 iterations = %d, want at least 600000 (OWASP 2023)", defaultPBKDF2Iterations)
+	}
+	if pbkdf2Iterations == defaultPBKDF2Iterations {
+		t.Error("the test setup should have lowered the cost; is init() still doing that?")
 	}
 }
 
@@ -108,10 +141,14 @@ func TestStorePicksUpChangesMadeByTheCommandLine(t *testing.T) {
 	running.update(func(s *state) error { s.Admin = &adminCred{Salt: "s", Hash: "h", Iter: 1}; return nil })
 	cli, _ := openStore(path)
 	time.Sleep(10 * time.Millisecond)
-	cli.update(func(s *state) error { s.Admin = nil; s.SetupCodeHash = "new"; return nil })
+	cli.update(func(s *state) error {
+		s.Admin = nil
+		s.SetupCode = &adminCred{Salt: "s", Hash: "new", Iter: 1}
+		return nil
+	})
 	running.update(func(s *state) error { s.Rigs = append(s.Rigs, &rigRecord{ID: "r_2"}); return nil })
 	running.view(func(s *state) {
-		if s.Admin != nil || s.SetupCodeHash != "new" || len(s.Rigs) != 1 {
+		if s.Admin != nil || s.SetupCode == nil || s.SetupCode.Hash != "new" || len(s.Rigs) != 1 {
 			t.Errorf("the hub overwrote the command line's change: %+v", s)
 		}
 	})
@@ -164,20 +201,35 @@ func TestCommandLine(t *testing.T) {
 	t.Setenv("FLEET_HUB_DATA", dir)
 	var out bytes.Buffer
 
+	// the command line never invents a hub of its own
+	if err := run([]string{"setup-code"}, &out); err == nil || !strings.Contains(err.Error(), "no hub data") {
+		t.Errorf("setup-code with no hub: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hub.json")); err == nil {
+		t.Error("setup-code created hub.json")
+	}
+
 	// before setup: a new code replaces the old one
+	st, _ := openStore(filepath.Join(dir, "hub.json"))
+	if _, err := ensureSetupCode(st); err != nil {
+		t.Fatal(err)
+	}
 	if err := run([]string{"setup-code"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	first := out.String()
+	if !strings.Contains(first, "Hub data: "+dir) {
+		t.Errorf("the output should say which hub it changed: %q", first)
+	}
 	out.Reset()
 	run([]string{"setup-code"}, &out)
 	if out.String() == first {
 		t.Error("setup-code printed the same code twice")
 	}
-	st, _ := openStore(filepath.Join(dir, "hub.json"))
+	st, _ = openStore(filepath.Join(dir, "hub.json"))
 	st.update(func(s *state) error {
 		cred, _ := newAdminCred("correct horse battery")
-		s.Admin, s.SetupCodeHash = cred, ""
+		s.Admin, s.SetupCode = cred, nil
 		return nil
 	})
 	// once there is a password, setup-code refuses and reset-password does the job
@@ -190,7 +242,7 @@ func TestCommandLine(t *testing.T) {
 	}
 	st2, _ := openStore(filepath.Join(dir, "hub.json"))
 	st2.view(func(s *state) {
-		if s.Admin != nil || s.SetupCodeHash == "" {
+		if s.Admin != nil || s.SetupCode == nil {
 			t.Errorf("reset-password left %+v", s)
 		}
 	})
@@ -207,18 +259,67 @@ func TestCommandLine(t *testing.T) {
 	}
 }
 
+func TestCommandLineRefusesAFolderThatDoesNotExist(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nowhere")
+	t.Setenv("FLEET_HUB_DATA", missing)
+	for _, cmd := range []string{"setup-code", "reset-password"} {
+		if err := run([]string{cmd}, io.Discard); err == nil || !strings.Contains(err.Error(), missing) {
+			t.Errorf("%s: %v", cmd, err)
+		}
+		if _, err := os.Stat(missing); err == nil {
+			t.Fatalf("%s created %s", cmd, missing)
+		}
+	}
+}
+
 func TestAdvertiseURL(t *testing.T) {
-	if u, err := advertiseURL("0.0.0.0:9500", "192.168.1.20"); err != nil || u != "https://192.168.1.20:9500" {
-		t.Errorf("%q %v", u, err)
+	for _, c := range []struct{ listen, override, want string }{
+		{"0.0.0.0:9500", "192.168.1.20", "https://192.168.1.20:9500"},
+		{"0.0.0.0:9500", "hub.lan", "https://hub.lan:9500"},
+		{"0.0.0.0:9500", "fe80::1", "https://[fe80::1]:9500"},
+		{"0.0.0.0:9500", "hub.lan:1234", "https://hub.lan:1234"}, // an explicit port wins
+		{"0.0.0.0:9500", "https://hub.lan:4443/", "https://hub.lan:4443"},
+		{"0.0.0.0:9500", "https://hub.lan", "https://hub.lan:9500"},
+		{"192.168.1.5:9600", "", "https://192.168.1.5:9600"}, // listening on one address: that is the address
+		{"127.0.0.1:9500", "", "https://127.0.0.1:9500"},
+		{"[::1]:9500", "", "https://[::1]:9500"},
+	} {
+		got, err := advertiseURL(c.listen, c.override)
+		if err != nil || got != c.want {
+			t.Errorf("advertiseURL(%q, %q) = %q, %v; want %q", c.listen, c.override, got, err, c.want)
+		}
 	}
-	if u, _ := advertiseURL("0.0.0.0:9500", "fe80::1"); u != "https://[fe80::1]:9500" {
-		t.Errorf("IPv6 host = %q", u)
+	for _, c := range []struct{ listen, override string }{
+		{"nonsense", "x"},
+		{"0.0.0.0:9500", "bad host"},
+		{"0.0.0.0:9500", "hub.lan/path"},
+		{"0.0.0.0:9500", "user@hub.lan"},
+	} {
+		if u, err := advertiseURL(c.listen, c.override); err == nil {
+			t.Errorf("advertiseURL(%q, %q) = %q, want an error", c.listen, c.override, u)
+		}
 	}
-	if _, err := advertiseURL("nonsense", "x"); err == nil {
-		t.Error("bad listen address accepted")
+	// the unspecified address needs a guess (or an answer); either way it is never 0.0.0.0
+	if u, err := advertiseURL("0.0.0.0:9500", ""); err == nil && strings.Contains(u, "0.0.0.0") {
+		t.Errorf("advertised the wildcard address: %s", u)
 	}
 	t.Setenv("FLEET_HUB_ADVERTISE", "hub.lan:1234")
-	if u, host, err := advertiseHost("0.0.0.0:9500"); err != nil || u != "https://hub.lan:9500" || host != "hub.lan" {
+	if u, host, err := advertiseHost("0.0.0.0:9500"); err != nil || u != "https://hub.lan:1234" || host != "hub.lan" {
 		t.Errorf("FLEET_HUB_ADVERTISE: %q %q %v", u, host, err)
+	}
+}
+
+func TestTLSKeyOthersCanReadIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix modes")
+	}
+	dir := privateTempDir(t)
+	if _, _, err := loadOrCreateTLS(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "key.pem")
+	os.Chmod(key, 0o644)
+	if _, _, err := loadOrCreateTLS(dir, nil); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Errorf("a world-readable key.pem was accepted: %v", err)
 	}
 }

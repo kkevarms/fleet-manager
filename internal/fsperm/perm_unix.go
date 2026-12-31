@@ -73,7 +73,8 @@ func CheckSecretFile(path, fix string) error {
 		return err
 	}
 	if err := ownedBy(info, false); err != nil {
-		return fmt.Errorf("%s is %v; %s", path, err, fix)
+		// a different problem from the mode, so the caller's mode fix would mislead
+		return fmt.Errorf("%s is %v; run: chown %d %s", path, err, os.Geteuid(), path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("%s is accessible to other users (mode %o); %s", path, info.Mode().Perm(), fix)

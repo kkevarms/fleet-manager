@@ -215,3 +215,23 @@ type SyncResponse struct {
 	Commands    []Command `json:"commands,omitempty"`
 	PollSeconds int       `json:"poll_seconds"`
 }
+
+// PairingCode is a short code both sides can show so the owner can tell which
+// computer is which when accepting a rig: the agent prints it when it joins and
+// the dashboard shows it on the waiting rig. It is derived from the rig's key,
+// which only that computer and the hub hold (the hub keeps a SHA-256 of it), so
+// a look-alike that joined with the same hostname cannot show the same code.
+func PairingCode(rigKey string) string {
+	sum := sha256.Sum256([]byte(rigKey))
+	return PairingCodeFromDigest(hex.EncodeToString(sum[:]))
+}
+
+// PairingCodeFromDigest is PairingCode for a hub that stores the hex SHA-256 of
+// the key instead of the key.
+func PairingCodeFromDigest(hexDigest string) string {
+	d := strings.ToUpper(hexDigest)
+	if len(d) < 6 {
+		return ""
+	}
+	return d[:3] + "-" + d[3:6]
+}

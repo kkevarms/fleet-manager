@@ -471,6 +471,16 @@ func TestLimitsOnRigsAndQueue(t *testing.T) {
 	if last.code != 409 {
 		t.Errorf("an unbounded queue: last stop = %d, want 409", last.code)
 	}
+	// a refused command leaves nothing behind
+	e.h.mu.Lock()
+	queued := len(e.h.rt[rg.ID].cmds)
+	e.h.mu.Unlock()
+	if queued != maxCommands {
+		t.Errorf("%d commands queued, want exactly %d", queued, maxCommands)
+	}
+	if r := e.api("POST", "/api/rigs/"+rg.ID+"/plan", map[string]any{"plan": testPlan}); r.code != 409 {
+		t.Errorf("a plan for a rig with a full queue = %d, want 409", r.code)
+	}
 }
 
 func TestGuessingIsThrottled(t *testing.T) {
@@ -510,7 +520,11 @@ func TestSessionsEndWhenThePasswordIsReset(t *testing.T) {
 	if e.api("GET", "/api/state", nil).code != 200 {
 		t.Fatal("not signed in")
 	}
-	if err := e.st.update(func(s *state) error { s.Admin = nil; s.SetupCodeHash = setupCodeHash("ABCD-EFGH-JKMN"); return nil }); err != nil {
+	secret, err := newSetupSecret("ABCD-EFGH-JKMN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.update(func(s *state) error { s.Admin, s.SetupCode = nil, secret; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if r := e.api("GET", "/api/state", nil); r.code != 401 {
@@ -522,20 +536,59 @@ func TestSessionsEndWhenThePasswordIsReset(t *testing.T) {
 	}
 }
 
-func TestSessionsExpire(t *testing.T) {
+// A session ends after 12 hours without the owner doing anything. The page's
+// own polling (GET /api/state every few seconds) does not count as the owner:
+// otherwise a dashboard left open on a TV would never sign out.
+func TestSessionsEndWhenNobodyIsThere(t *testing.T) {
 	e := newHubEnv(t)
 	e.signIn()
-	e.clock.Advance(11 * time.Hour)
+	e.clock.Advance(5 * time.Hour)
 	if e.api("GET", "/api/state", nil).code != 200 {
 		t.Fatal("session ended early")
 	}
-	e.clock.Advance(11 * time.Hour) // active within 12 h of the last use: still fine
+	e.clock.Advance(5 * time.Hour)
 	if e.api("GET", "/api/state", nil).code != 200 {
-		t.Fatal("an active session ended")
+		t.Fatal("session ended early")
 	}
-	e.clock.Advance(13 * time.Hour)
+	e.clock.Advance(5 * time.Hour) // 15 h, and only the page's own polling in between
 	if r := e.api("GET", "/api/state", nil); r.code != 401 {
-		t.Errorf("an idle session lasted past 12 hours: %d", r.code)
+		t.Errorf("a page that only polled kept the session alive for 15 hours: %d", r.code)
+	}
+	if got := e.do(e.admin, "GET", "/api/session", nil, nil).json(t)["state"]; got != "login" {
+		t.Errorf("session state after it ended = %v", got)
+	}
+}
+
+func TestActivityKeepsASessionAliveUntilTheSevenDayLimit(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	var days float64
+	for i := 0; i < 20; i++ {
+		e.clock.Advance(11 * time.Hour)
+		days += 11.0 / 24
+		r := e.api("POST", "/api/activity", nil) // the page sends this when the owner clicks or types
+		if days < 7 && r.code != 200 {
+			t.Fatalf("after %.1f days of regular use the session ended: %d", days, r.code)
+		}
+		if days > 7.1 {
+			if r.code != 401 {
+				t.Errorf("a session outlived the 7-day limit (%.1f days): %d", days, r.code)
+			}
+			return
+		}
+	}
+	t.Fatal("test did not reach the limit")
+}
+
+func TestClickingKeepsTheSessionAlive(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	rg := e.joinedRig("garage")
+	e.clock.Advance(11 * time.Hour)
+	e.accept(rg) // a change made by the owner counts as activity
+	e.clock.Advance(11 * time.Hour)
+	if r := e.api("GET", "/api/state", nil); r.code != 200 {
+		t.Errorf("a session in active use ended: %d", r.code)
 	}
 }
 

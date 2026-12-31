@@ -1,7 +1,9 @@
 package proto
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 )
@@ -60,5 +62,27 @@ func TestFingerprint(t *testing.T) {
 	}
 	if !FingerprintMatches(der, fp) || FingerprintMatches([]byte("other"), fp) || FingerprintMatches(der, strings.ToUpper(fp)) {
 		t.Error("FingerprintMatches is wrong")
+	}
+}
+
+func TestPairingCode(t *testing.T) {
+	key := strings.Repeat("k", 43)
+	code := PairingCode(key)
+	if len(code) != 7 || code[3] != '-' || code != strings.ToUpper(code) {
+		t.Fatalf("pairing code %q is not XXX-XXX", code)
+	}
+	if PairingCode(key) != code {
+		t.Error("a pairing code must not change")
+	}
+	if PairingCode(strings.Repeat("j", 43)) == code {
+		t.Error("two different keys show the same code")
+	}
+	// the hub keeps only a SHA-256 of the key and must reach the same code
+	sum := sha256.Sum256([]byte(key))
+	if got := PairingCodeFromDigest(hex.EncodeToString(sum[:])); got != code {
+		t.Errorf("hub side = %q, rig side = %q", got, code)
+	}
+	if PairingCodeFromDigest("ab") != "" {
+		t.Error("a truncated digest should give no code")
 	}
 }

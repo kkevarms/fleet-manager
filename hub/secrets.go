@@ -40,8 +40,11 @@ func hashEqual(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), 
 
 // ---- admin password ----------------------------------------------------------
 
-// pbkdf2Iterations is OWASP's 2023 figure for PBKDF2-HMAC-SHA256. Tests lower it.
-var pbkdf2Iterations = 600_000
+// defaultPBKDF2Iterations is OWASP's 2023 figure for PBKDF2-HMAC-SHA256.
+const defaultPBKDF2Iterations = 600_000
+
+// pbkdf2Iterations is what new credentials use; only tests lower it.
+var pbkdf2Iterations = defaultPBKDF2Iterations
 
 const (
 	minPasswordLen = 12
@@ -128,13 +131,22 @@ func normalizeSetupCode(s string) string {
 	return s
 }
 
-func setupCodeHash(code string) string { return hashHex(normalizeSetupCode(code)) }
+// newSetupSecret stores a setup code the way a password is stored (salted,
+// slow). The code has only about 59 bits, so a bare SHA-256 in a leaked
+// hub.json could be ground through offline.
+func newSetupSecret(code string) (*adminCred, error) { return newAdminCred(normalizeSetupCode(code)) }
+
+func (c *adminCred) verifySetupCode(code string) bool { return c.verify(normalizeSetupCode(code)) }
 
 // ---- throttling --------------------------------------------------------------
 
-// throttle slows down guessing: the key (a client address) is locked out for
-// longer after each failure beyond a few, and a global cap stops guessing
-// spread across many addresses.
+// throttle slows down guessing. A try is counted the moment it starts, before
+// the slow password hash runs, so a burst of parallel requests cannot all slip
+// past the limit; forgive() takes a try back once it turned out to be right.
+// The key (a client address) is locked out for longer after each try beyond a
+// few, and a generous global cap stops guessing spread across many addresses.
+// Each purpose (signing in, joining) has its own throttle, so a flood of wrong
+// passwords cannot keep a rig from joining, and a join cannot reset sign-in.
 type throttle struct {
 	mu     sync.Mutex
 	now    func() time.Time
@@ -153,8 +165,8 @@ const (
 	baseLockout    = 30 * time.Second
 	maxLockout     = 15 * time.Minute
 	forgetAfter    = 30 * time.Minute
-	globalFails    = 60
-	globalLockout  = time.Minute
+	globalTries    = 300 // in 10 minutes, across all addresses
+	globalLockout  = 30 * time.Second
 	maxThrottleKey = 10000
 )
 
@@ -162,8 +174,9 @@ func newThrottle() *throttle {
 	return &throttle{now: time.Now, byKey: map[string]*attempts{}}
 }
 
-// allow reports whether key may try now, or how long to wait.
-func (t *throttle) allow(key string) (bool, time.Duration) {
+// attempt reports whether key may try now (and counts the try), or how long to
+// wait.
+func (t *throttle) attempt(key string) (bool, time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -173,32 +186,25 @@ func (t *throttle) allow(key string) (bool, time.Duration) {
 	if a, ok := t.byKey[key]; ok && now.Before(a.until) {
 		return false, a.until.Sub(now)
 	}
-	return true, 0
-}
-
-func (t *throttle) failed(key string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := t.now()
 
 	if now.Sub(t.global.last) > 10*time.Minute {
 		t.global.fails = 0
 	}
 	t.global.fails++
 	t.global.last = now
-	if t.global.fails >= globalFails {
+	if t.global.fails >= globalTries {
 		t.global.until = now.Add(globalLockout)
 		t.global.fails = 0
 	}
 
-	if len(t.byKey) >= maxThrottleKey {
+	if _, known := t.byKey[key]; !known && len(t.byKey) >= maxThrottleKey {
 		for k, a := range t.byKey {
 			if now.Sub(a.last) > forgetAfter {
 				delete(t.byKey, k)
 			}
 		}
 		if len(t.byKey) >= maxThrottleKey {
-			return // under a flood from many addresses the global cap is what protects us
+			return true, 0 // under a flood from many addresses the global cap is what protects us
 		}
 	}
 	a := t.byKey[key]
@@ -211,27 +217,39 @@ func (t *throttle) failed(key string) {
 	}
 	a.fails++
 	a.last = now
-	if a.fails > freeAttempts {
-		lock := baseLockout << uint(min(a.fails-freeAttempts-1, 10))
+	// This try goes ahead; from the fifth on, the next one has to wait, for
+	// longer each time. (Counting here and not after the password check is what
+	// stops a burst of parallel tries from all getting through.)
+	if a.fails >= freeAttempts {
+		lock := baseLockout << uint(min(a.fails-freeAttempts, 10))
 		if lock > maxLockout {
 			lock = maxLockout
 		}
 		a.until = now.Add(lock)
 	}
+	return true, 0
 }
 
-func (t *throttle) succeeded(key string) {
+// forgive undoes the counting for key: the try was right.
+func (t *throttle) forgive(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.byKey, key)
+	if t.global.fails > 0 {
+		t.global.fails--
+	}
 }
 
-// clientKey identifies the caller for throttling: the address of the TCP peer.
-// Forwarding headers are deliberately ignored, since anyone can forge them.
+// clientKey identifies the caller for throttling: the address of the TCP peer
+// (an IPv6 peer by its /64, since one machine can use billions of addresses in
+// it). Forwarding headers are deliberately ignored, since anyone can forge them.
 func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 	}
 	return host
 }
@@ -239,8 +257,8 @@ func clientKey(r *http.Request) string {
 // ---- sessions ----------------------------------------------------------------
 
 const (
-	sessionIdle = 12 * time.Hour
-	sessionMax  = 30 * 24 * time.Hour
+	sessionIdle = 12 * time.Hour // since the owner last did something (watching does not count)
+	sessionMax  = 7 * 24 * time.Hour
 	maxSessions = 200
 )
 
@@ -290,7 +308,10 @@ func (s *sessionStore) expired(v *session, now time.Time) bool {
 	return now.Sub(v.lastSeen) > sessionIdle || now.Sub(v.created) > sessionMax
 }
 
-func (s *sessionStore) valid(id, epoch string) bool {
+// valid reports whether id is a live session for the current credential. touch
+// says the request was something the owner did (a click), which keeps the
+// session from going idle; the page's own background polling does not.
+func (s *sessionStore) valid(id, epoch string, touch bool) bool {
 	if id == "" {
 		return false
 	}
@@ -305,7 +326,9 @@ func (s *sessionStore) valid(id, epoch string) bool {
 		delete(s.m, id)
 		return false
 	}
-	v.lastSeen = now
+	if touch {
+		v.lastSeen = now
+	}
 	return true
 }
 

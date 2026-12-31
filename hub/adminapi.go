@@ -36,7 +36,13 @@ type rigView struct {
 	PowerW   float64       `json:"power_w"`
 	MaxTempC float64       `json:"max_temp_c"`
 	Plan     *planSummary  `json:"plan,omitempty"`
-	Commands []cmdView     `json:"commands"`
+	// PlanManaged is set when the plan's miner is one the agent only
+	// configures (it does not start or watch it), so "no miner running" is
+	// expected rather than a problem.
+	PlanManaged bool      `json:"plan_managed,omitempty"`
+	Joined      time.Time `json:"joined"`
+	PairingCode string    `json:"pairing_code"`
+	Commands    []cmdView `json:"commands"`
 }
 
 type enrollView struct {
@@ -82,7 +88,13 @@ func (h *hub) buildState() stateView {
 	h.mu.Lock()
 	for _, r := range rigs {
 		rt := h.rt[r.ID]
-		rv := rigView{ID: r.ID, Name: r.Name, State: r.State, Host: r.Host, Remote: r.Remote, Plan: r.Plan, GPUs: []proto.GPU{}, Miners: []proto.Miner{}, Commands: []cmdView{}}
+		rv := rigView{ID: r.ID, Name: r.Name, State: r.State, Host: r.Host, Remote: r.Remote, Plan: r.Plan, Joined: r.Joined,
+			PairingCode: proto.PairingCodeFromDigest(r.KeyHash), GPUs: []proto.GPU{}, Miners: []proto.Miner{}, Commands: []cmdView{}}
+		if r.Plan != nil {
+			if prof, ok := h.registry.Get(r.Plan.Miner); ok && prof.Invocation == "config_file" {
+				rv.PlanManaged = true
+			}
+		}
 		if rt != nil {
 			rv.Online = h.online(rt, now)
 			if !rt.lastSeen.IsZero() {
@@ -134,7 +146,7 @@ func (h *hub) buildState() stateView {
 		default:
 			rv.Health = "idle"
 			accepted++
-			if r.Plan != nil { // it should be mining and is not
+			if r.Plan != nil && !rv.PlanManaged { // it should be mining and is not
 				attention++
 			}
 		}
@@ -144,7 +156,16 @@ func (h *hub) buildState() stateView {
 	if v.Rigs == nil {
 		v.Rigs = []rigView{}
 	}
-	sort.SliceStable(v.Rigs, func(i, j int) bool { return v.Rigs[i].Name < v.Rigs[j].Name })
+	sort.SliceStable(v.Rigs, func(i, j int) bool {
+		a, b := v.Rigs[i], v.Rigs[j]
+		if a.State != b.State { // waiting rigs first, in the order they arrived, so a new one never shifts the buttons under the pointer
+			return a.State == proto.StatePending
+		}
+		if a.State == proto.StatePending {
+			return a.Joined.Before(b.Joined)
+		}
+		return a.Name < b.Name
+	})
 	for _, e := range enrolls {
 		if e.UsesLeft > 0 && now.Before(e.Expires) {
 			v.Enrollments = append(v.Enrollments, enrollView{ID: e.ID, Expires: e.Expires, UsesLeft: e.UsesLeft})
@@ -245,7 +266,7 @@ func (h *hub) handleNewEnrollment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	code := proto.JoinCode{V: 1, Hub: h.advertise, FP: h.fingerprint, Token: token}.Encode()
@@ -256,6 +277,27 @@ func (h *hub) handleNewEnrollment(w http.ResponseWriter, r *http.Request) {
 		"uses":    req.Uses,
 		"command": "fleet-agent join " + code,
 	})
+}
+
+// handleRevokeEnrollment cancels a join code that is still open (it leaked, or
+// was made by mistake).
+func (h *hub) handleRevokeEnrollment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	err := h.st.update(func(s *state) error {
+		for i, e := range s.Enrollments {
+			if e.ID == id {
+				s.Enrollments = append(s.Enrollments[:i], s.Enrollments[i+1:]...)
+				return nil
+			}
+		}
+		return httpx.New(http.StatusNotFound, "no such join code (it may already have expired)")
+	})
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	h.audit(r, "revoked join code %s", id)
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // ---- rigs --------------------------------------------------------------------
@@ -275,7 +317,7 @@ func (h *hub) handleAccept(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.audit(r, "accepted rig %s", id)
@@ -304,7 +346,7 @@ func (h *hub) handleRename(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.audit(r, "renamed rig %s", id)
@@ -325,7 +367,7 @@ func (h *hub) handleRemove(w http.ResponseWriter, r *http.Request) {
 		return notFoundRig()
 	})
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.mu.Lock()
@@ -353,8 +395,7 @@ func (h *hub) queue(id string, cmd proto.Command, title string, plan *planSummar
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	rt := h.runtimeFor(id)
-	rt.cmds = append(rt.cmds, &cmdRecord{Cmd: cmd, Title: title, State: "queued", Created: h.now(), plan: plan})
-	for len(rt.cmds) > maxCommands { // forget the oldest finished one
+	for len(rt.cmds) >= maxCommands { // forget the oldest finished one to make room
 		dropped := false
 		for i, c := range rt.cmds {
 			if c.State == "ok" || c.State == "failed" {
@@ -367,6 +408,7 @@ func (h *hub) queue(id string, cmd proto.Command, title string, plan *planSummar
 			return "", httpx.Conflict("this rig has too many commands waiting; it may be offline")
 		}
 	}
+	rt.cmds = append(rt.cmds, &cmdRecord{Cmd: cmd, Title: title, State: "queued", Created: h.now(), plan: plan})
 	return cmd.ID, nil
 }
 
@@ -399,7 +441,7 @@ func (h *hub) handlePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	prof, err := h.validatePlan(req.Plan)
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	id := h.rigID(r)
@@ -410,7 +452,7 @@ func (h *hub) handlePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	cid, err := h.queue(id, proto.Command{Type: proto.CmdApplyPlan, Plan: &plan}, "Apply plan: "+prof.DisplayName, summary)
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.audit(r, "queued plan %s for rig %s (miner %s)", cid, id, plan.Miner)
@@ -421,7 +463,7 @@ func (h *hub) handleStop(w http.ResponseWriter, r *http.Request) {
 	id := h.rigID(r)
 	cid, err := h.queue(id, proto.Command{Type: proto.CmdStopMiners}, "Stop mining", nil)
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.audit(r, "queued stop %s for rig %s", cid, id)
@@ -444,7 +486,7 @@ func (h *hub) handlePower(w http.ResponseWriter, r *http.Request) {
 	cid, err := h.queue(id, proto.Command{Type: proto.CmdSetPowerLimit, GPUIndex: req.GPUIndex, Watts: req.Watts},
 		fmt.Sprintf("Set GPU %d power limit to %d W", req.GPUIndex, req.Watts), nil)
 	if err != nil {
-		httpx.WriteError(w, err)
+		writeHubError(w, err)
 		return
 	}
 	h.audit(r, "queued power limit %s for rig %s", cid, id)

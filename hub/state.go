@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -47,11 +48,11 @@ type rigRecord struct {
 }
 
 type state struct {
-	Version       int           `json:"version"`
-	Admin         *adminCred    `json:"admin,omitempty"`
-	SetupCodeHash string        `json:"setup_code_hash,omitempty"`
-	Rigs          []*rigRecord  `json:"rigs"`
-	Enrollments   []*enrollment `json:"enrollments"`
+	Version     int           `json:"version"`
+	Admin       *adminCred    `json:"admin,omitempty"`
+	SetupCode   *adminCred    `json:"setup_code,omitempty"`
+	Rigs        []*rigRecord  `json:"rigs"`
+	Enrollments []*enrollment `json:"enrollments"`
 }
 
 const stateVersion = 1
@@ -76,10 +77,11 @@ func (s *state) clone() *state {
 // up to a few dozen rigs) that is simpler and safer than a database, and it
 // keeps the hub a single dependency-free binary.
 type store struct {
-	mu   sync.Mutex
-	path string
-	st   *state
-	seen os.FileInfo // the file as we last wrote or read it
+	mu     sync.Mutex
+	path   string
+	st     *state
+	seen   os.FileInfo // the file as we last wrote or read it
+	warned time.Time   // when a failed reload was last logged
 }
 
 func openStore(path string) (*store, error) {
@@ -128,6 +130,10 @@ func (s *store) refreshLocked() {
 	case s.seen == nil, !os.SameFile(s.seen, info), !s.seen.ModTime().Equal(info.ModTime()), s.seen.Size() != info.Size():
 		if err := s.load(); err != nil {
 			// keep serving the last good state; the next save replaces the file
+			if time.Since(s.warned) > time.Minute {
+				s.warned = time.Now()
+				log.Printf("hub: %s changed but cannot be read (still using what was loaded before): %v", s.path, err)
+			}
 			return
 		}
 	}
