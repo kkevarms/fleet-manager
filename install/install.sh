@@ -657,7 +657,7 @@ install_agent() {
     fi
     if [ "$_restart" = yes ] && unit_active fleet-agent.service; then
       say ""
-      say "Restarting the agent. A miner it started stops with it; start it again from the dashboard."
+      say "Restarting the agent. A miner it started stops with it; the agent normally starts it again within a minute. If it does not, start it from the dashboard."
     fi
     start_service fleet-agent.service "$_restart"
     say ""

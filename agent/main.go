@@ -36,7 +36,7 @@ sudo).
 
 Settings (environment):
   FLEET_AGENT_ADDR   listen address, default ` + defaultAddr + `
-  FLEET_AGENT_DATA   data folder (token, miners/, logs/)
+  FLEET_AGENT_DATA   data folder (token, plan.json, miners/, logs/)
 `
 
 func main() {
@@ -202,6 +202,7 @@ func serve(stdout io.Writer) error {
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
 	go newHubLink(srv).run(ctx)
+	go srv.resumePlanned(ctx)
 	select {
 	case err := <-errc:
 		return err

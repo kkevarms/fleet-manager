@@ -616,6 +616,10 @@ func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
 	case proto.CmdApplyPlan:
 		return l.applyPlan(cmd.Plan)
 	case proto.CmdStopMiners:
+		l.srv.minerMu.Lock()
+		defer l.srv.minerMu.Unlock()
+		// A stop means the rig should stay idle, also after a restart.
+		l.srv.forgetAllPlans()
 		n, err := stopAllMiners(8 * time.Second)
 		if err != nil {
 			return "", err
@@ -648,6 +652,8 @@ func (l *hubLink) applyPlan(p *proto.Plan) (string, error) {
 		Miner: p.Miner, Algo: p.Algo, PoolURL: p.PoolURL, Worker: p.Worker,
 		Wallet: WalletInput{Primary: p.Wallet.Primary, Secondary: p.Wallet.Secondary, AccessToken: p.Wallet.AccessToken},
 	}
+	l.srv.minerMu.Lock()
+	defer l.srv.minerMu.Unlock()
 	// Check everything before touching what is running: a plan that cannot
 	// start must not take down a rig that is mining.
 	ps, err := l.srv.prepareSheet(req)
@@ -665,6 +671,8 @@ func (l *hubLink) applyPlan(p *proto.Plan) (string, error) {
 	if _, err := stopAllMiners(8 * time.Second); err != nil {
 		return "", err
 	}
+	// The new plan replaces the old one: this rig now mines one thing.
+	l.srv.forgetAllPlans()
 	out, err := l.srv.runSheet(ps, "from hub")
 	if err != nil {
 		return "", err
@@ -675,7 +683,13 @@ func (l *hubLink) applyPlan(p *proto.Plan) (string, error) {
 		return "", fmt.Errorf("%s started and then stopped straight away. Check the plan (pool, wallet, algorithm) and the miner's log: %v", ps.profile.DisplayName, out["log"])
 	}
 	pid, _ := out["pid"].(int)
-	return fmt.Sprintf("started %s (process %d)", ps.profile.DisplayName, pid), nil
+	detail := fmt.Sprintf("started %s (process %d)", ps.profile.DisplayName, pid)
+	// Saved only now that it has stayed up, so a plan that cannot work is not
+	// tried again at every restart.
+	if note := l.srv.rememberPlan(req); note != "" {
+		detail += ". Note: " + note
+	}
+	return detail, nil
 }
 
 // startCheck is how long a newly started miner must stay up to count as started.

@@ -11,6 +11,8 @@ import (
 // The agent keeps everything it trusts under one private directory:
 //
 //	<data>/agent.token           bearer token for the API (0600)
+//	<data>/hub.json              the pairing with a hub, once joined (0600)
+//	<data>/plan.json             what to start again after a restart (0600)
 //	<data>/miners/<profile-id>/  where a miner's binary and config live
 //	<data>/logs/<profile-id>.log miner output
 //
@@ -27,6 +29,7 @@ type dataLayout struct {
 	Root      string
 	TokenFile string
 	HubFile   string // where `fleet-agent join` saves the pairing
+	PlanFile  string // what the agent was told to mine, for after a restart
 	MinersDir string
 	LogsDir   string
 }
@@ -36,6 +39,7 @@ func newLayout(root string) dataLayout {
 		Root:      root,
 		TokenFile: filepath.Join(root, "agent.token"),
 		HubFile:   filepath.Join(root, "hub.json"),
+		PlanFile:  filepath.Join(root, "plan.json"),
 		MinersDir: filepath.Join(root, "miners"),
 		LogsDir:   filepath.Join(root, "logs"),
 	}

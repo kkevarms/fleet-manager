@@ -167,7 +167,9 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	s.minerMu.Lock()
 	out, err := s.applySheet(req, "from "+remoteHost(r))
+	s.minerMu.Unlock()
 	if err != nil {
 		writeError(w, err)
 		return
@@ -243,14 +245,24 @@ func (s *server) runSheet(ps *preparedSheet, who string) (map[string]any, error)
 	}
 }
 
-// applySheet validates and applies a flight sheet. Both the local web page and
-// the hub go through it, so a plan gets the same checks whichever way it comes.
+// applySheet validates and applies a flight sheet, and for a miner the agent
+// starts, writes it down so the miner is started again after a restart. The
+// caller holds minerMu.
 func (s *server) applySheet(req FlightSheetRequest, who string) (map[string]any, error) {
 	ps, err := s.prepareSheet(req)
 	if err != nil {
 		return nil, err
 	}
-	return s.runSheet(ps, who)
+	out, err := s.runSheet(ps, who)
+	if err != nil {
+		return nil, err
+	}
+	if ps.res.Mode == "cli_args" {
+		if note := s.rememberPlan(req); note != "" {
+			out["resume_warning"] = note
+		}
+	}
+	return out, nil
 }
 
 func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
@@ -265,6 +277,11 @@ func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "stop miner=%s", req.Miner)
+	s.minerMu.Lock()
+	defer s.minerMu.Unlock()
+	// Forget first: a stop is a decision that the miner should not come back,
+	// even when it is no longer running or cannot be stopped from here.
+	s.forgetPlan(req.Miner)
 	if err := stopMinerProcess(req.Miner); err != nil {
 		writeError(w, err)
 		return

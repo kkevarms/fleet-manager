@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 
 	"github.com/kkevarms/fleet-manager/agent/minerconfig"
 )
@@ -19,6 +20,13 @@ type server struct {
 	tokens       *tokenStore
 	authFailures *failureLog
 	static       http.Handler
+
+	// plan is what the rig should be mining; resume starts it again after a
+	// restart. minerMu is held while the plan or the running miners change
+	// (an apply, a stop, a resume), so two of them cannot interleave: a
+	// resume must not start a miner that a stop or a new plan just removed.
+	plan    *planStore
+	minerMu sync.Mutex
 }
 
 func newServer(layout dataLayout) (*server, error) {
@@ -36,6 +44,7 @@ func newServer(layout dataLayout) (*server, error) {
 		tokens:       newTokenStore(layout.TokenFile),
 		authFailures: newFailureLog(),
 		static:       http.FileServer(http.FS(webFS)),
+		plan:         newPlanStore(layout.PlanFile),
 	}
 	// One folder per supported miner, so "where do I put it" is answered by
 	// looking in the data directory.

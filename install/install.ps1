@@ -400,7 +400,7 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
         Register-FleetTask $task $exe 'SYSTEM' 'Fleet Manager agent (mining rig)'
         if ($changed -and $old) {
             Say ''
-            Say 'The agent was restarted. A miner it started stops with it; start it again from the dashboard.'
+            Say 'The agent was restarted. A miner it started stops with it; the agent normally starts it again within a minute. If it does not, start it from the dashboard.'
         }
         if ($changed -or -not $wasRunning) { Start-FleetTask $task }
         Wait-FleetTask $task $exe

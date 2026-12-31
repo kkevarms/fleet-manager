@@ -170,12 +170,19 @@ func (a *runningAgent) waitForLog(t *testing.T, want string) {
 // startAgent runs the real agent as a separate process on a free port.
 func startAgent(t *testing.T, listen string) *runningAgent {
 	t.Helper()
+	return startAgentIn(t, listen, privateTempDir(t))
+}
+
+// startAgentIn is startAgent with a data folder of the caller's choosing, so a
+// test can start the agent again on the same folder.
+func startAgentIn(t *testing.T, listen, dataDir string) *runningAgent {
+	t.Helper()
 	skipOnWindows(t)
 	cmd := exec.Command(os.Args[0], "run")
 	cmd.Env = append(os.Environ(),
 		"FLEET_AGENT_AS_MAIN=1",
 		"FLEET_AGENT_ADDR="+listen,
-		"FLEET_AGENT_DATA="+privateTempDir(t),
+		"FLEET_AGENT_DATA="+dataDir,
 	)
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
