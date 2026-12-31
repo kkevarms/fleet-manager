@@ -216,6 +216,10 @@ or `%LOCALAPPDATA%\FleetHub`; override with `FLEET_HUB_DATA`. Settings:
 rigs should use, optionally with a port or as a URL; default: this computer's
 LAN address, or the listen address if you bound to one address).
 
+Power limits go through `nvidia-smi`. If the driver stops answering, the agent
+keeps checking in and, for a minute, refuses further power limits straight
+away, so a Stop is never stuck behind them.
+
 What a plan does depends on the miner. For miners the agent starts itself
 (`cli_args`, such as OneZero and WildRig) it stops the miners it started and
 starts the new one, and reports failure if the miner exits straight away. For

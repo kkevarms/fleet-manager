@@ -316,6 +316,7 @@ type hubLink struct {
 	gpuMu    sync.Mutex
 	gpu      gpuSnapshot
 	gpuReady chan struct{}
+	gpuKick  chan struct{} // asks the watcher to read now
 	logMu    sync.Mutex
 	lastLog  time.Time
 }
@@ -327,8 +328,12 @@ type gpuSnapshot struct {
 }
 
 func newHubLink(srv *server) *hubLink {
-	return &hubLink{srv: srv, done: map[string]proto.CommandResult{}, gpuReady: make(chan struct{})}
+	return &hubLink{srv: srv, done: map[string]proto.CommandResult{}, gpuReady: make(chan struct{}), gpuKick: make(chan struct{}, 1)}
 }
+
+// smiDownFor is how long after an nvidia-smi timeout the agent does not try
+// power-limit commands again.
+var smiDownFor = 60 * time.Second
 
 var (
 	gpuEvery      = 4 * time.Second
@@ -352,7 +357,31 @@ func (l *hubLink) watchGPUs(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-time.After(every):
+		case <-l.gpuKick:
 		}
+	}
+}
+
+// refreshGPUs asks the watcher for a fresh reading and waits for it (at most
+// wait). Without a running watcher there is nothing to refresh.
+func (l *hubLink) refreshGPUs(wait time.Duration) {
+	if !l.gpuAsync {
+		return
+	}
+	asked := time.Now()
+	select {
+	case l.gpuKick <- struct{}{}:
+	default:
+	}
+	deadline := asked.Add(wait)
+	for time.Now().Before(deadline) {
+		l.gpuMu.Lock()
+		fresh := l.gpu.at.After(asked)
+		l.gpuMu.Unlock()
+		if fresh {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -595,9 +624,15 @@ func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
 		}
 		return fmt.Sprintf("stopped %d miner(s)", n), nil
 	case proto.CmdSetPowerLimit:
+		// A wedged driver makes every call cost the full timeout; a Stop queued
+		// behind several of these must not wait for each one in turn.
+		if smiRecentlyTimedOut(smiDownFor) {
+			return "", fmt.Errorf("nvidia-smi did not answer a moment ago, so this was not tried. Check the GPU driver on the rig, then send it again")
+		}
 		if err := setPowerLimit(cmd.GPUIndex, cmd.Watts); err != nil {
 			return "", err
 		}
+		l.refreshGPUs(3 * time.Second) // the next check-in should show the new limit, not the one from before
 		return fmt.Sprintf("GPU %d power limit set to %d W", cmd.GPUIndex, cmd.Watts), nil
 	default:
 		return "", fmt.Errorf("this agent does not know the command %q (update it)", plainText(cmd.Type, 32))

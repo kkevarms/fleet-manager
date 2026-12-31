@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,6 +76,8 @@ func TestHungGPUDriverDoesNotFreezeTheLink(t *testing.T) {
 	l, _ := pairedLink(t, fh)
 	release := make(chan struct{})
 	var once sync.Once
+	// a watchdog, so that a missing fix fails this test instead of hanging it
+	time.AfterFunc(8*time.Second, func() { once.Do(func() { close(release) }) })
 	var hung atomic.Bool
 	hung.Store(true)
 	runSMI = func(args ...string) ([]byte, error) {
@@ -131,8 +135,11 @@ func TestACommandThatNeverFinishesIsGivenUpOn(t *testing.T) {
 	fh := newFakeHub(t)
 	l, _ := pairedLink(t, fh)
 	release := make(chan struct{})
+	var once sync.Once
+	closeRelease := func() { once.Do(func() { close(release) }) }
+	time.AfterFunc(8*time.Second, closeRelease) // a watchdog, so that a missing fix fails this test instead of hanging it
 	// the abandoned command still runs; let it finish before runSMI is put back
-	t.Cleanup(func() { close(release); l.cmdWG.Wait() })
+	t.Cleanup(func() { closeRelease(); l.cmdWG.Wait() })
 	runSMI = func(args ...string) ([]byte, error) {
 		for _, a := range args {
 			if strings.HasPrefix(a, "--query-gpu=power.min_limit") {
@@ -210,5 +217,140 @@ func TestPinnedClientIgnoresProxySettings(t *testing.T) {
 	}
 	if tr.TLSClientConfig.VerifyConnection == nil {
 		t.Error("the pin check is gone")
+	}
+}
+
+// Hub-supplied or driver-supplied text must be cleaned on every path that
+// reaches a log or the dashboard, not just inside plainText.
+func TestEveryPathFromTheHubIsCleaned(t *testing.T) {
+	skipOnWindows(t)
+	const nasty = `bad\u001b[2J\u202etext\u200b`
+	clean := func(what, got string) {
+		t.Helper()
+		if strings.ContainsAny(got, "\x1b\u202e\u200b") {
+			t.Errorf("%s still holds control or invisible characters: %q", what, got)
+		}
+	}
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+
+	// an error message sent by the hub
+	fh.mu.Lock()
+	fh.status, fh.errBody = http.StatusBadRequest, `{"error":"`+nasty+`"}`
+	fh.mu.Unlock()
+	cfg, _ := loadHubConfig(e.layout.HubFile)
+	err := call(context.Background(), pinnedClient(cfg.Fingerprint, 5*time.Second), cfg.Hub, proto.SyncPath,
+		map[string]string{"Authorization": "Bearer x"}, map[string]int{}, nil)
+	if err == nil {
+		t.Fatal("expected the hub's error")
+	}
+	clean("the hub's error text", err.Error())
+	clean("what is shown for it", userMessage(err))
+	fh.mu.Lock()
+	fh.status, fh.errBody = 0, ""
+	fh.mu.Unlock()
+
+	// an unknown command type
+	clean("the result for an unknown command type", l.execute(proto.Command{ID: "x", Type: "format\u001b[2J\u202edisk"}).Detail)
+
+	// whatever nvidia-smi says
+	runSMI = func(args ...string) ([]byte, error) { return nil, errors.New("driver said \x1b[2J\u202e hello") }
+	resetProcessState(t)
+	l.step(context.Background())
+	if got := fh.lastSync().Status.GPUError; got == "" {
+		t.Error("the GPU error did not reach the dashboard at all")
+	} else {
+		clean("the GPU error sent to the hub", got)
+	}
+}
+
+func TestThePairingCodeIsLoggedWhenTheLinkStarts(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+	var buf syncBuffer
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { buf.WriteString(string(p)); return len(p), nil }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	l.step(context.Background())
+	cfg, _ := loadHubConfig(e.layout.HubFile)
+	if want := "pairing code " + proto.PairingCode(cfg.RigKey); !strings.Contains(buf.String(), want) {
+		t.Errorf("the agent's log does not show %q:\n%s", want, buf.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// While nvidia-smi is not answering, a batch of power-limit commands must not
+// each cost a full timeout, or a Stop behind them waits minutes.
+func TestPowerLimitsFailFastWhileTheDriverIsWedgedAndStopStillRuns(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	t.Cleanup(func() { stopAllMiners(3 * time.Second) })
+	if _, err := l.applyPlan(&onezeroPlan); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	runSMI = func(args ...string) ([]byte, error) { calls.Add(1); return nil, errors.New("should not be asked") }
+	smiTimedOutAt.Store(time.Now().UnixNano())
+	t.Cleanup(func() { smiTimedOutAt.Store(0) })
+
+	start := time.Now()
+	for i := 0; i < 4; i++ {
+		res := l.execute(proto.Command{ID: "p" + string(rune('0'+i)), Type: proto.CmdSetPowerLimit, GPUIndex: 0, Watts: 250})
+		if res.OK || !strings.Contains(res.Detail, "did not answer a moment ago") {
+			t.Errorf("power limit %d: %+v", i, res)
+		}
+	}
+	if res := l.execute(proto.Command{ID: "s", Type: proto.CmdStopMiners}); !res.OK || !strings.Contains(res.Detail, "stopped 1") {
+		t.Errorf("stop behind them: %+v", res)
+	}
+	if calls.Load() != 0 || time.Since(start) > 3*time.Second {
+		t.Errorf("nvidia-smi was asked %d times over %v while it was known to be wedged", calls.Load(), time.Since(start))
+	}
+	// the wedge is forgotten after a while
+	smiTimedOutAt.Store(time.Now().Add(-2 * smiDownFor).UnixNano())
+	if smiRecentlyTimedOut(smiDownFor) {
+		t.Error("a timeout from long ago still blocks power limits")
+	}
+}
+
+// After a power limit is set, the next check-in must carry the new limit, not a
+// reading from before the change.
+func TestStatusAfterAPowerLimitShowsTheNewLimit(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, _ := pairedLink(t, fh)
+	var limit atomic.Int32
+	limit.Store(300)
+	runSMI = func(args ...string) ([]byte, error) {
+		for _, a := range args {
+			switch {
+			case strings.HasPrefix(a, "--query-gpu=power.min_limit"):
+				return []byte("100.00, 450.00\n"), nil
+			case a == "-pl":
+				limit.Store(250)
+				return nil, nil
+			}
+		}
+		return []byte(fmt.Sprintf("0, RTX 4090, 61, 281.5, %d.00, 2610, 10501, 99\n", limit.Load())), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	watcherDone := make(chan struct{})
+	l.gpuAsync = true
+	go func() { l.watchGPUs(ctx, time.Hour); close(watcherDone) }() // it only reads when asked to
+	t.Cleanup(func() { cancel(); <-watcherDone })
+	<-l.gpuReady
+	if gpus, _ := l.readGPUs(); len(gpus) != 1 || gpus[0].PowerLimitW != 300 {
+		t.Fatalf("starting point: %+v", gpus)
+	}
+	if res := l.execute(proto.Command{ID: "p", Type: proto.CmdSetPowerLimit, GPUIndex: 0, Watts: 250}); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	if gpus, _ := l.readGPUs(); len(gpus) != 1 || gpus[0].PowerLimitW != 250 {
+		t.Errorf("the status after the change still shows the old limit: %+v", gpus)
 	}
 }

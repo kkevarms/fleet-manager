@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -60,6 +61,7 @@ var runSMI = func(args ...string) ([]byte, error) {
 		return stdout.Bytes(), nil
 	}
 	if ctx.Err() != nil {
+		smiTimedOutAt.Store(time.Now().UnixNano())
 		return nil, fmt.Errorf("nvidia-smi did not answer within %s", smiTimeout)
 	}
 	msg := strings.TrimSpace(stderr.String())
@@ -70,6 +72,16 @@ var runSMI = func(args ...string) ([]byte, error) {
 		err = fmt.Errorf("%w: %s", err, msg)
 	}
 	return stdout.Bytes(), err
+}
+
+// smiTimedOutAt is when nvidia-smi last failed to answer in time (unix
+// nanoseconds, 0 = never). While a driver is wedged every call costs the full
+// timeout, so callers that can fail fast use smiRecentlyTimedOut.
+var smiTimedOutAt atomic.Int64
+
+func smiRecentlyTimedOut(within time.Duration) bool {
+	at := smiTimedOutAt.Load()
+	return at != 0 && time.Since(time.Unix(0, at)) < within
 }
 
 // gpuCacheTTL lets several browsers (or one slow poll after another) share one

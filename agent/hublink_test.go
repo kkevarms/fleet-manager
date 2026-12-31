@@ -39,7 +39,8 @@ type fakeHub struct {
 	auth      []string
 	commands  []proto.Command // handed out on the next sync
 	state     string
-	status    int // when not 0, every sync answers this
+	status    int    // when not 0, every sync answers this
+	errBody   string // the body of that answer (default {"error":"nope"})
 	enrollOK  bool
 }
 
@@ -69,7 +70,11 @@ func newFakeHub(t *testing.T) *fakeHub {
 		f.auth = append(f.auth, r.Header.Get(proto.RigIDHeader)+"|"+r.Header.Get("Authorization"))
 		if f.status != 0 {
 			w.WriteHeader(f.status)
-			w.Write([]byte(`{"error":"nope"}`))
+			body := f.errBody
+			if body == "" {
+				body = `{"error":"nope"}`
+			}
+			w.Write([]byte(body))
 			return
 		}
 		f.syncs = append(f.syncs, req)
