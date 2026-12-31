@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"fleetmanager/agent/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/agent/minerconfig"
 )
 
 const (

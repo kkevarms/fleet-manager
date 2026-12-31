@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"fleetmanager/agent/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/agent/minerconfig"
 )
 
 type WalletInput struct {

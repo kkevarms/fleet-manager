@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 
-	"fleetmanager/agent/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/agent/minerconfig"
 )
 
 // server is the agent's HTTP API: everything except the static UI files sits
