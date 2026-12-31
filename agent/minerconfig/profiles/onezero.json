@@ -2,6 +2,7 @@
   "id": "onezero",
   "display_name": "OneZeroMiner",
   "invocation": "cli_args",
+  "binary": "onezerominer",
   "args_template": [
     "-a", "{{.Algo}}",
     "-w", "{{.Wallet.Primary}}",

@@ -1,171 +1,66 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fleet Manager Agent</title>
-<style>
-  body { font: 14px/1.4 system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
-  h1 { font-size: 1.1rem; }
-  h2 { font-size: 1rem; margin-top: 2rem; border-bottom: 1px solid #ccc; padding-bottom: .25rem; }
-  table { border-collapse: collapse; width: 100%; margin: .5rem 0; }
-  td, th { border: 1px solid #ccc; padding: .3rem .5rem; text-align: left; font-size: .9rem; }
-  label { display: block; margin-top: .5rem; font-size: .85rem; color: #444; }
-  input, select { width: 100%; box-sizing: border-box; padding: .3rem; font-size: .9rem; }
-  button { margin-top: .75rem; padding: .4rem .8rem; cursor: pointer; }
-  pre { background: #f4f4f4; padding: .6rem; overflow-x: auto; font-size: .8rem; }
-  .row { display: flex; gap: 1rem; flex-wrap: wrap; }
-  .row > div { flex: 1; min-width: 200px; }
-  .hint { font-size: .75rem; color: #777; }
-</style>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<h1>Fleet Manager Agent — functional UI (not the design mockup)</h1>
-<p class="hint">This is the plain, wired-up control surface for this agent's own API. The polished visual design lives in <code>design/mockups/</code>.</p>
 
-<h2>GPU status</h2>
-<table id="gpuTable"><thead><tr><th>idx</th><th>name</th><th>temp C</th><th>power W</th><th>limit W</th><th>clock</th><th>mem</th><th>util %</th></tr></thead><tbody></tbody></table>
+<section id="login" class="hidden">
+  <h1>Sign in to this rig</h1>
+  <p class="hint">Run <code>fleet-agent token</code> on the rig and paste what it prints. The token stays in this browser until you sign out.</p>
+  <form id="loginForm">
+    <label for="tokenInput">Access token</label>
+    <input id="tokenInput" type="password" autocomplete="off" spellcheck="false">
+    <button type="submit">Sign in</button>
+  </form>
+  <div id="loginError" role="alert"></div>
+</section>
 
-<h2>Flight sheet</h2>
-<div class="row">
-  <div>
-    <label>Miner profile</label>
-    <select id="minerSelect"></select>
-    <div class="hint" id="minerHint"></div>
+<section id="app" class="hidden">
+  <div class="top">
+    <h1>Fleet Manager Agent — functional UI (not the design mockup)</h1>
+    <button id="signOut" type="button">Sign out</button>
   </div>
-  <div>
-    <label>Algo</label>
-    <input id="algo">
-    <label>Pool URL</label>
-    <input id="poolUrl">
-    <label>Worker</label>
-    <input id="worker">
+  <p class="hint">This is the plain, wired-up control surface for this agent's own API. The polished visual design lives in <code>design/mockups/</code>.</p>
+
+  <h2>GPU status</h2>
+  <table id="gpuTable"><thead><tr><th>idx</th><th>name</th><th>temp C</th><th>power W</th><th>limit W</th><th>clock</th><th>mem</th><th>util %</th></tr></thead><tbody></tbody></table>
+
+  <h2>Flight sheet</h2>
+  <div class="row">
+    <div>
+      <label for="minerSelect">Miner profile</label>
+      <select id="minerSelect"></select>
+      <div class="hint" id="minerHint"></div>
+    </div>
+    <div>
+      <label for="algo">Algo</label>
+      <input id="algo">
+      <label for="poolUrl">Pool URL</label>
+      <input id="poolUrl">
+      <label for="worker">Worker</label>
+      <input id="worker">
+    </div>
+    <div>
+      <label for="walletPrimary">Wallet (primary)</label>
+      <input id="walletPrimary">
+      <label for="walletSecondary">Wallet (secondary, dual-mining only)</label>
+      <input id="walletSecondary">
+      <label for="accessToken">Access token (qli only)</label>
+      <input id="accessToken" type="password" autocomplete="off">
+    </div>
   </div>
-  <div>
-    <label>Wallet (primary)</label>
-    <input id="walletPrimary">
-    <label>Wallet (secondary, dual-mining only)</label>
-    <input id="walletSecondary">
-    <label>Access token (qli only)</label>
-    <input id="accessToken">
-  </div>
-  <div>
-    <label id="configPathLabel">Config file path (config_file miners)</label>
-    <input id="configPath">
-    <label id="binaryPathLabel">Binary path (cli_args miners)</label>
-    <input id="binaryPath">
-    <label id="logPathLabel">Log path (cli_args miners)</label>
-    <input id="logPath">
-  </div>
-</div>
-<button onclick="renderSheet()">Render only</button>
-<button onclick="applySheet()">Apply (patch config / launch)</button>
-<pre id="result">—</pre>
+  <button id="renderBtn" type="button">Render only</button>
+  <button id="applyBtn" type="button">Apply (patch config / launch)</button>
+  <pre id="result">—</pre>
 
-<h2>Running miners (cli_args)</h2>
-<table id="runningTable"><thead><tr><th>miner</th><th>pid</th><th>alive</th><th></th></tr></thead><tbody></tbody></table>
+  <h2>Running miners (cli_args)</h2>
+  <table id="runningTable"><thead><tr><th>miner</th><th>pid</th><th>alive</th><th></th></tr></thead><tbody></tbody></table>
+</section>
 
-<script>
-async function j(url, opts) {
-  const r = await fetch(url, opts);
-  const text = await r.text();
-  let body; try { body = JSON.parse(text); } catch { body = text; }
-  if (!r.ok) throw new Error(typeof body === "string" ? body : JSON.stringify(body));
-  return body;
-}
-
-function walletPayload() {
-  return {
-    primary: document.getElementById("walletPrimary").value,
-    secondary: document.getElementById("walletSecondary").value,
-    access_token: document.getElementById("accessToken").value,
-  };
-}
-
-function sheetPayload() {
-  return {
-    miner: document.getElementById("minerSelect").value,
-    algo: document.getElementById("algo").value,
-    pool_url: document.getElementById("poolUrl").value,
-    worker: document.getElementById("worker").value,
-    wallet: walletPayload(),
-    config_path: document.getElementById("configPath").value,
-    binary_path: document.getElementById("binaryPath").value,
-    log_path: document.getElementById("logPath").value,
-  };
-}
-
-async function refreshGPUs() {
-  try {
-    const s = await j("/status");
-    const tbody = document.querySelector("#gpuTable tbody");
-    tbody.innerHTML = "";
-    for (const g of (s.gpus || [])) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${g.index}</td><td>${g.name}</td><td>${g.temp_c}</td><td>${g.power_w.toFixed(1)}</td><td>${g.power_limit_w}</td><td>${g.clock_mhz}</td><td>${g.mem_clock_mhz}</td><td>${g.util_pct}</td>`;
-      tbody.appendChild(tr);
-    }
-  } catch (e) { /* no GPU on this box — leave table empty */ }
-}
-
-async function refreshProfiles() {
-  const profiles = await j("/profiles");
-  const sel = document.getElementById("minerSelect");
-  sel.innerHTML = "";
-  for (const p of profiles) {
-    const opt = document.createElement("option");
-    opt.value = p.id; opt.textContent = p.display_name + " (" + p.invocation + ")";
-    opt.dataset.invocation = p.invocation;
-    sel.appendChild(opt);
-  }
-  sel.onchange();
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("minerSelect").onchange = (e) => {
-    const sel = document.getElementById("minerSelect");
-    const opt = sel.options[sel.selectedIndex];
-    const invocation = opt ? opt.dataset.invocation : "";
-    document.getElementById("minerHint").textContent = invocation ? ("invocation: " + invocation) : "";
-    document.getElementById("configPath").disabled = invocation !== "config_file";
-    document.getElementById("binaryPath").disabled = invocation !== "cli_args";
-    document.getElementById("logPath").disabled = invocation !== "cli_args";
-  };
-  refreshGPUs();
-  refreshProfiles();
-  refreshRunning();
-  setInterval(refreshGPUs, 5000);
-  setInterval(refreshRunning, 5000);
-});
-
-async function renderSheet() {
-  const out = document.getElementById("result");
-  try { out.textContent = JSON.stringify(await j("/flightsheet/render", { method: "POST", body: JSON.stringify(sheetPayload()) }), null, 2); }
-  catch (e) { out.textContent = "ERROR: " + e.message; }
-}
-
-async function applySheet() {
-  const out = document.getElementById("result");
-  try { out.textContent = JSON.stringify(await j("/flightsheet/apply", { method: "POST", body: JSON.stringify(sheetPayload()) }), null, 2); }
-  catch (e) { out.textContent = "ERROR: " + e.message; }
-  refreshRunning();
-}
-
-async function stopMiner(miner) {
-  try { await j("/flightsheet/stop", { method: "POST", body: JSON.stringify({ miner }) }); } catch (e) { alert(e.message); }
-  refreshRunning();
-}
-
-async function refreshRunning() {
-  const list = await j("/flightsheet/running");
-  const tbody = document.querySelector("#runningTable tbody");
-  tbody.innerHTML = "";
-  for (const rm of (list || [])) {
-    const tr = document.createElement("tr");
-    const btn = `<button onclick="stopMiner('${rm.miner}')">stop</button>`;
-    tr.innerHTML = `<td>${rm.miner}</td><td>${rm.pid}</td><td>${rm.alive}</td><td>${btn}</td>`;
-    tbody.appendChild(tr);
-  }
-}
-</script>
+<script src="/app.js"></script>
 </body>
 </html>

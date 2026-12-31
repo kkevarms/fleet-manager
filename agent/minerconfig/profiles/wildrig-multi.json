@@ -2,6 +2,7 @@
   "id": "wildrig-multi",
   "display_name": "WildRig Multi",
   "invocation": "cli_args",
+  "binary": "wildrig-multi",
   "args_template": [
     "--algo", "{{.Algo}}",
     "--url", "{{.PoolURL}}",
