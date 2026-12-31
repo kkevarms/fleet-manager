@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Fleet Manager</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<main>
+<header class="bar">
+  <h1>Fleet Manager</h1>
+  <button id="signOut" type="button" class="quiet hidden">Sign out</button>
+</header>
+
+<div id="banner" class="banner hidden" role="alert"></div>
+
+<section id="screen-loading">
+  <p class="muted">Loading…</p>
+</section>
+
+<section id="screen-setup" class="card narrow hidden">
+  <h2>Set up your hub</h2>
+  <p>Welcome. Two quick things and you are in.</p>
+  <form id="setupForm" autocomplete="off">
+    <label for="setupCode">1. Setup code</label>
+    <input id="setupCode" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+    <p class="hint">The hub printed this when it started. If you missed it, run <code>fleet-hub setup-code</code> on this computer to make a new one.</p>
+    <label for="setupPassword">2. Choose a password</label>
+    <input id="setupPassword" type="password" autocomplete="new-password" minlength="12" required>
+    <p class="hint">At least 12 characters. A few random words works well.</p>
+    <label for="setupPassword2">Type it again</label>
+    <input id="setupPassword2" type="password" autocomplete="new-password" minlength="12" required>
+    <div class="error" id="setupError" role="alert"></div>
+    <button type="submit" class="primary">Create my hub</button>
+  </form>
+</section>
+
+<section id="screen-login" class="card narrow hidden">
+  <h2>Sign in</h2>
+  <form id="loginForm">
+    <label for="loginPassword">Password</label>
+    <input id="loginPassword" type="password" autocomplete="current-password" required>
+    <div class="error" id="loginError" role="alert"></div>
+    <button type="submit" class="primary">Sign in</button>
+  </form>
+</section>
+
+<section id="screen-dash" class="hidden">
+  <div id="headline" class="headline" aria-live="polite"></div>
+
+  <div class="actions">
+    <button id="addRig" type="button" class="primary">Add a rig</button>
+  </div>
+
+  <div id="newRigs"></div>
+
+  <h2 id="rigsTitle" class="hidden">Your rigs</h2>
+  <div id="rigs"></div>
+
+  <div id="openCodesBox" class="hidden">
+    <h2>Open join codes</h2>
+    <div id="openCodes" class="card"></div>
+  </div>
+
+  <div id="empty" class="card hidden">
+    <h2>Add your first rig</h2>
+    <p>Press <strong>Add a rig</strong>. You will get a short command to run on the computer that has the GPUs. It shows up here a few seconds later, and you accept it with one click.</p>
+  </div>
+
+  <details class="about">
+    <summary>About this hub</summary>
+    <dl>
+      <dt>Address rigs use</dt><dd id="aboutUrl"></dd>
+      <dt>Certificate fingerprint</dt><dd id="aboutFp" class="mono"></dd>
+    </dl>
+    <p class="hint">Rigs check this fingerprint when they join, so nobody can pose as your hub. It is already part of every join code.</p>
+  </details>
+</section>
+</main>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<dialog id="dlgAdd">
+  <form method="dialog" id="addForm">
+    <h2>Add a rig</h2>
+    <div id="addStep1">
+      <label for="addUses">How many rigs are you adding?</label>
+      <select id="addUses">
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="5">Up to 5</option>
+        <option value="10">Up to 10</option>
+        <option value="20">Up to 20</option>
+      </select>
+      <p class="hint">The code works for one hour and only for that many rigs.</p>
+      <div class="error" id="addError" role="alert"></div>
+      <div class="buttons">
+        <button value="cancel" type="submit" class="quiet">Cancel</button>
+        <button id="addMake" type="button" class="primary">Make a join code</button>
+      </div>
+    </div>
+    <div id="addStep2" class="hidden">
+      <p>On the rig, open a terminal (PowerShell on Windows) and run:</p>
+      <div class="copybox">
+        <input id="addCommand" readonly aria-label="Join command" class="mono">
+        <button id="addCopy" type="button">Copy</button>
+      </div>
+      <p class="hint" id="addExpiry"></p>
+      <p class="hint">The rig then appears here. You accept it once, and it is yours.</p>
+      <div class="buttons"><button value="done" type="submit" class="primary">Done</button></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgPlan">
+  <form id="planForm" autocomplete="off">
+    <h2 id="planTitle">Start mining</h2>
+    <label for="planMiner">Miner</label>
+    <select id="planMiner"></select>
+    <div class="hint" id="planHint"></div>
+    <label for="planAlgo">Algorithm</label>
+    <input id="planAlgo" spellcheck="false">
+    <label for="planPool">Pool address</label>
+    <input id="planPool" spellcheck="false" placeholder="stratum+tcp://pool.example.com:3333">
+    <label for="planWorker">Worker name</label>
+    <input id="planWorker" spellcheck="false">
+    <label for="planWallet">Wallet address</label>
+    <input id="planWallet" spellcheck="false">
+    <div id="planSecondaryRow">
+      <label for="planWallet2">Second wallet <span class="muted">(only for dual mining)</span></label>
+      <input id="planWallet2" spellcheck="false">
+    </div>
+    <div id="planTokenRow" class="hidden">
+      <label for="planToken">Pool access token</label>
+      <input id="planToken" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="error" id="planError" role="alert"></div>
+    <div class="buttons">
+      <button type="button" class="quiet" id="planCancel">Cancel</button>
+      <button type="submit" class="primary">Send to rig</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgPower">
+  <form id="powerForm">
+    <h2>Power limit</h2>
+    <label for="powerGpu">GPU</label>
+    <select id="powerGpu"></select>
+    <label for="powerWatts">Limit in watts</label>
+    <input id="powerWatts" type="number" min="50" max="1500" step="1" inputmode="numeric" required>
+    <p class="hint">Lower limits run cooler and often cost very little hash rate. The rig checks the limit against what the card allows.</p>
+    <div class="error" id="powerError" role="alert"></div>
+    <div class="buttons">
+      <button type="button" class="quiet" id="powerCancel">Cancel</button>
+      <button type="submit" class="primary">Apply</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgRename">
+  <form id="renameForm">
+    <h2>Rename rig</h2>
+    <label for="renameInput">Name</label>
+    <input id="renameInput" maxlength="64" required>
+    <div class="error" id="renameError" role="alert"></div>
+    <div class="buttons">
+      <button type="button" class="quiet" id="renameCancel">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlgConfirm">
+  <form method="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <div class="buttons">
+      <button value="cancel" type="submit" class="quiet">Cancel</button>
+      <button value="yes" type="submit" class="danger" id="confirmYes">Yes</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>

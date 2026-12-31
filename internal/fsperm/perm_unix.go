@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package fsperm
 
 import (
 	"fmt"
@@ -45,9 +45,9 @@ func writeMask() os.FileMode {
 	return 0o002
 }
 
-// checkPrivateDir fails unless dir is a directory owned by the agent's user
+// CheckPrivateDir fails unless dir is a directory owned by the agent's user
 // that nobody else can write to.
-func checkPrivateDir(dir string) error {
+func CheckPrivateDir(dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return err
@@ -64,25 +64,27 @@ func checkPrivateDir(dir string) error {
 	return nil
 }
 
-// checkSecretFile fails unless a secret is owned by the agent's user and
-// unreadable to everyone else.
-func checkSecretFile(path string) error {
+// CheckSecretFile fails unless a secret is owned by the running user and
+// unreadable to everyone else. fix is appended to the error, e.g. how to
+// replace the secret.
+func CheckSecretFile(path, fix string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	if err := ownedBy(info, false); err != nil {
-		return fmt.Errorf("%s is %v; run `fleet-agent token rotate` to replace it", path, err)
+		// a different problem from the mode, so the caller's mode fix would mislead
+		return fmt.Errorf("%s is %v; run: chown %d %s", path, err, os.Geteuid(), path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s is accessible to other users (mode %o); run `fleet-agent token rotate` to replace it", path, info.Mode().Perm())
+		return fmt.Errorf("%s is accessible to other users (mode %o); %s", path, info.Mode().Perm(), fix)
 	}
 	return nil
 }
 
-// checkRunnable fails unless path is an executable regular file that only the
+// CheckRunnable fails unless path is an executable regular file that only the
 // agent's user (or root) can change, inside a folder with the same property.
-func checkRunnable(path string) error {
+func CheckRunnable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -132,8 +133,38 @@ func TestTokenCommandPrintsAndRotates(t *testing.T) {
 type runningAgent struct {
 	cmd  *exec.Cmd
 	addr string
-	log  *bytes.Buffer
+	log  *syncBuffer
 	done chan error
+}
+
+// syncBuffer is a log the test reads while the agent's output is still arriving.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) WriteString(str string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.b.WriteString(str)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// waitForLog waits until the agent has printed something containing want.
+func (a *runningAgent) waitForLog(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(a.log.String(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never printed %q:\n%s", want, a.log.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // startAgent runs the real agent as a separate process on a free port.
@@ -153,7 +184,7 @@ func startAgent(t *testing.T, listen string) *runningAgent {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	a := &runningAgent{cmd: cmd, log: &bytes.Buffer{}, done: make(chan error, 1)}
+	a := &runningAgent{cmd: cmd, log: &syncBuffer{}, done: make(chan error, 1)}
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {
 			cmd.Process.Kill()
@@ -219,6 +250,7 @@ func TestRealAgentOnLoopbackIsQuietAndShutsDownCleanly(t *testing.T) {
 
 func TestRealAgentWarnsWhenListeningBeyondThisMachine(t *testing.T) {
 	a := startAgent(t, "0.0.0.0:0")
+	a.waitForLog(t, "WARNING: listening beyond this machine") // it is printed just after "listening on"
 	a.stop(t)
 	if !strings.Contains(a.log.String(), "WARNING: listening beyond this machine over plain HTTP") {
 		t.Errorf("no warning for a wide bind:\n%s", a.log.String())

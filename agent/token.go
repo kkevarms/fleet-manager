@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/kkevarms/fleet-manager/internal/fsperm"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,7 +62,7 @@ func writeTokenFile(path, token string) (tmp string, err error) {
 
 // readToken loads and checks the token file.
 func readToken(path string) (string, error) {
-	if err := checkSecretFile(path); err != nil {
+	if err := fsperm.CheckSecretFile(path, "run `fleet-agent token rotate` to replace it"); err != nil {
 		return "", err
 	}
 	data, err := os.ReadFile(path)

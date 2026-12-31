@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 
-	"fleetmanager/agent/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/agent/minerconfig"
 )
 
 // server is the agent's HTTP API: everything except the static UI files sits
@@ -112,9 +112,17 @@ func (s *server) handleCommand(w http.ResponseWriter, r *http.Request) {
 // audit logs one line per change made to the rig and who asked. It never logs
 // wallet addresses, tokens or request bodies.
 func (s *server) audit(r *http.Request, format string, a ...any) {
+	s.auditWho("from "+remoteHost(r), format, a...)
+}
+
+func (s *server) auditWho(who, format string, a ...any) {
+	log.Printf("audit: %s: %s", who, fmt.Sprintf(format, a...))
+}
+
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		host = r.RemoteAddr
+		return r.RemoteAddr
 	}
-	log.Printf("audit: from %s: %s", host, fmt.Sprintf(format, a...))
+	return host
 }

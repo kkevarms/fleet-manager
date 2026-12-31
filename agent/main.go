@@ -21,13 +21,17 @@ const defaultAddr = "127.0.0.1:9400"
 const usage = `fleet-agent: rig agent
 
   fleet-agent             run the agent (same as "fleet-agent run")
+  fleet-agent join <code> pair this rig with your hub (get the code from the
+                          hub's dashboard: Add a rig)
+  fleet-agent leave       stop reporting to the hub
   fleet-agent token       print the access token the web page and API need
   fleet-agent token rotate
                           replace the token; the old one stops working at once
-
-Run "token" as the same user, with the same FLEET_AGENT_DATA, as the agent
-itself (for a system service that usually means: sudo fleet-agent token).
   fleet-agent help        show this text
+
+Run "join", "leave" and "token" as the same user, with the same
+FLEET_AGENT_DATA, as the agent itself (for a system service that usually means
+sudo).
 
 Settings (environment):
   FLEET_AGENT_ADDR   listen address, default ` + defaultAddr + `
@@ -51,6 +55,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return serve(stdout)
 	case "token":
 		return tokenCmd(args, stdout, stderr)
+	case "join":
+		return joinCmd(args, stdout)
+	case "leave":
+		if len(args) != 0 {
+			return fmt.Errorf("usage: fleet-agent leave")
+		}
+		return leaveCmd(stdout)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -149,6 +160,10 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// Ready for a stop signal before the first line says the agent is up: a
+	// service manager (or a test) that stops it right away must get a clean exit.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	httpSrv := &http.Server{
 		Handler:           srv.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -177,10 +192,9 @@ func serve(stdout io.Writer) error {
 		log.Printf("run `fleet-agent token` as the user running this agent to see the access token")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
+	go newHubLink(srv).run(ctx)
 	select {
 	case err := <-errc:
 		return err

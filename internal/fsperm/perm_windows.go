@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package fsperm
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 // user already; these checks only confirm that the targets are the right kind
 // of file.
 
-func checkPrivateDir(dir string) error {
+func CheckPrivateDir(dir string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return err
@@ -23,12 +23,12 @@ func checkPrivateDir(dir string) error {
 	return nil
 }
 
-func checkSecretFile(path string) error {
+func CheckSecretFile(path, fix string) error {
 	_, err := os.Stat(path)
 	return err
 }
 
-func checkRunnable(path string) error {
+func CheckRunnable(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err

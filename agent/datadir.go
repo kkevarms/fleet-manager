@@ -4,7 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
+
+	"github.com/kkevarms/fleet-manager/internal/fsperm"
 )
 
 // The agent keeps everything it trusts under one private directory:
@@ -18,34 +19,14 @@ import (
 
 // defaultDataDir picks a per-OS location. FLEET_AGENT_DATA overrides it.
 func defaultDataDir() (string, error) {
-	if v := os.Getenv("FLEET_AGENT_DATA"); v != "" {
-		return filepath.Abs(v)
-	}
-	switch runtime.GOOS {
-	case "windows":
-		// %LOCALAPPDATA% is private to the user by default, and for a service
-		// running as LocalSystem it is the system profile's own folder.
-		base := os.Getenv("LOCALAPPDATA")
-		if base == "" {
-			return "", fmt.Errorf("LOCALAPPDATA is not set; set FLEET_AGENT_DATA to a private folder")
-		}
-		return filepath.Join(base, "FleetAgent"), nil
-	default:
-		if os.Geteuid() == 0 {
-			return "/var/lib/fleet-agent", nil
-		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("no home directory; set FLEET_AGENT_DATA: %w", err)
-		}
-		return filepath.Join(home, ".local", "share", "fleet-agent"), nil
-	}
+	return fsperm.DefaultDir("FLEET_AGENT_DATA", "fleet-agent", "FleetAgent")
 }
 
 // dataLayout is the resolved directory tree.
 type dataLayout struct {
 	Root      string
 	TokenFile string
+	HubFile   string // where `fleet-agent join` saves the pairing
 	MinersDir string
 	LogsDir   string
 }
@@ -54,6 +35,7 @@ func newLayout(root string) dataLayout {
 	return dataLayout{
 		Root:      root,
 		TokenFile: filepath.Join(root, "agent.token"),
+		HubFile:   filepath.Join(root, "hub.json"),
 		MinersDir: filepath.Join(root, "miners"),
 		LogsDir:   filepath.Join(root, "logs"),
 	}
@@ -67,7 +49,7 @@ func (l dataLayout) prepare() error {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return fmt.Errorf("creating %s: %w", d, err)
 		}
-		if err := checkPrivateDir(d); err != nil {
+		if err := fsperm.CheckPrivateDir(d); err != nil {
 			return err
 		}
 	}
