@@ -26,6 +26,7 @@ func defaultDataDir() (string, error) {
 type dataLayout struct {
 	Root      string
 	TokenFile string
+	HubFile   string // where `fleet-agent join` saves the pairing
 	MinersDir string
 	LogsDir   string
 }
@@ -34,6 +35,7 @@ func newLayout(root string) dataLayout {
 	return dataLayout{
 		Root:      root,
 		TokenFile: filepath.Join(root, "agent.token"),
+		HubFile:   filepath.Join(root, "hub.json"),
 		MinersDir: filepath.Join(root, "miners"),
 		LogsDir:   filepath.Join(root, "logs"),
 	}

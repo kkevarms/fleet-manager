@@ -167,59 +167,90 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	profile, res, err := s.renderSheet(req)
+	out, err := s.applySheet(req, "from "+remoteHost(r))
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// preparedSheet is a flight sheet that has been rendered and checked against
+// what is on this rig, but not yet put into effect.
+type preparedSheet struct {
+	profile minerconfig.MinerProfile
+	res     minerconfig.Result
+	paths   minerPaths
+	safe    minerconfig.Result // res with secrets masked, safe to show
+}
+
+// prepareSheet validates a flight sheet and checks that the rig can carry it
+// out (the miner is installed, or its config exists), so a caller can stop what
+// is running only when the replacement is ready to start.
+func (s *server) prepareSheet(req FlightSheetRequest) (*preparedSheet, error) {
+	profile, res, err := s.renderSheet(req)
+	if err != nil {
+		return nil, err
 	}
 	paths, err := s.layout.pathsFor(profile)
 	if err != nil {
-		writeError(w, err)
-		return
+		return nil, err
 	}
-	safe := redacted(res, req.Wallet.AccessToken)
-
+	ps := &preparedSheet{profile: profile, res: res, paths: paths, safe: redacted(res, req.Wallet.AccessToken)}
 	switch res.Mode {
 	case "config_file":
 		if _, err := os.Stat(paths.Config); err != nil {
-			writeError(w, conflict("%s has no config yet: put its %s at %s, then apply again", profile.DisplayName, profile.ConfigFile, paths.Config))
-			return
+			return nil, conflict("%s has no config yet: put its %s at %s, then apply again", profile.DisplayName, profile.ConfigFile, paths.Config)
 		}
-		s.audit(r, "apply miner=%s mode=config_file file=%s", profile.ID, paths.Config)
-		if err := patchJSONFile(paths.Config, res.ConfigPatch); err != nil {
-			writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "mode": "config_file", "patched": paths.Config, "keys": safe.ConfigPatch,
-		})
-
 	case "cli_args":
 		if err := fsperm.CheckRunnable(paths.Binary); err != nil {
 			if os.IsNotExist(err) {
-				writeError(w, conflict("%s is not installed: put %s at %s, then apply again", profile.DisplayName, filepath.Base(paths.Binary), paths.Binary))
-				return
+				return nil, conflict("%s is not installed: put %s at %s, then apply again", profile.DisplayName, filepath.Base(paths.Binary), paths.Binary)
 			}
-			writeError(w, conflict("cannot run %s: %v", profile.DisplayName, err))
-			return
+			return nil, conflict("cannot run %s: %v", profile.DisplayName, err)
 		}
-		s.audit(r, "apply miner=%s mode=cli_args binary=%s", profile.ID, paths.Binary)
-		proc, err := startMinerProcess(profile.ID, paths.Binary, res.Args, paths.Log)
+	default:
+		return nil, fmt.Errorf("profile produced an unknown mode: %s", res.Mode)
+	}
+	return ps, nil
+}
+
+// run puts a prepared sheet into effect. who says where the request came from,
+// for the audit line.
+func (s *server) runSheet(ps *preparedSheet, who string) (map[string]any, error) {
+	switch ps.res.Mode {
+	case "config_file":
+		s.auditWho(who, "apply miner=%s mode=config_file file=%s", ps.profile.ID, ps.paths.Config)
+		if err := patchJSONFile(ps.paths.Config, ps.res.ConfigPatch); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok": true, "mode": "config_file", "patched": ps.paths.Config, "keys": ps.safe.ConfigPatch,
+		}, nil
+	default: // cli_args; prepareSheet allows nothing else
+		s.auditWho(who, "apply miner=%s mode=cli_args binary=%s", ps.profile.ID, ps.paths.Binary)
+		proc, err := startMinerProcess(ps.profile.ID, ps.paths.Binary, ps.res.Args, ps.paths.Log)
 		if err != nil {
 			var ue *httpx.Error
 			if !errors.As(err, &ue) {
-				err = conflict("cannot start %s: %v", profile.DisplayName, err)
+				err = conflict("cannot start %s: %v", ps.profile.DisplayName, err)
 			}
-			writeError(w, err)
-			return
+			return nil, err
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true, "mode": "cli_args", "pid": proc.Pid, "args": safe.Args, "log": paths.Log,
-		})
-
-	default:
-		writeErr(w, http.StatusInternalServerError, "profile produced an unknown mode: "+res.Mode)
+		return map[string]any{
+			"ok": true, "mode": "cli_args", "pid": proc.Pid, "args": ps.safe.Args, "log": ps.paths.Log,
+		}, nil
 	}
+}
+
+// applySheet validates and applies a flight sheet. Both the local web page and
+// the hub go through it, so a plan gets the same checks whichever way it comes.
+func (s *server) applySheet(req FlightSheetRequest, who string) (map[string]any, error) {
+	ps, err := s.prepareSheet(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.runSheet(ps, who)
 }
 
 func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
