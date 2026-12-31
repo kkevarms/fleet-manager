@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kkevarms/fleet-manager/agent/minerconfig"
+	"github.com/kkevarms/fleet-manager/internal/httpx"
 )
 
 type WalletInput struct {
@@ -112,7 +113,7 @@ func (s *server) renderSheet(req FlightSheetRequest) (minerconfig.MinerProfile, 
 	}
 	res, err := profile.Render(in)
 	if err != nil {
-		return profile, minerconfig.Result{}, &userError{http.StatusUnprocessableEntity, err.Error()}
+		return profile, minerconfig.Result{}, httpx.Unprocessable("%s", err.Error())
 	}
 	return profile, res, nil
 }
@@ -204,7 +205,7 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "apply miner=%s mode=cli_args binary=%s", profile.ID, paths.Binary)
 		proc, err := startMinerProcess(profile.ID, paths.Binary, res.Args, paths.Log)
 		if err != nil {
-			var ue *userError
+			var ue *httpx.Error
 			if !errors.As(err, &ue) {
 				err = conflict("cannot start %s: %v", profile.DisplayName, err)
 			}
