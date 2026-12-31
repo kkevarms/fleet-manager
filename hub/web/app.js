@@ -52,7 +52,7 @@ async function api(method, url, body) {
 let pollTimer = null;
 let generation = 0; // bumps when a signed-in period ends, so answers that arrive late are ignored
 let refreshing = false;
-let pointerDown = false; // the list is not rebuilt under a click that has started
+let pointerDown = 0; // when a press started (0 = none): the list is not rebuilt under a click that has started
 let current = null; // latest /api/state
 let profiles = [];
 const openDetails = new Set(); // rig ids whose GPU table is open
@@ -155,8 +155,13 @@ async function refresh() {
   }
 }
 
-document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
-for (const ev of ["pointerup", "pointercancel", "dragend"]) document.addEventListener(ev, () => { pointerDown = false; }, true);
+// pointerDown is when a press started, or 0. A press whose release never
+// arrives (a context menu opened on it, the window lost focus) must not freeze
+// the page, so it counts for three seconds at most.
+document.addEventListener("pointerdown", () => { pointerDown = Date.now(); }, true);
+for (const ev of ["pointerup", "pointercancel", "dragend", "contextmenu"]) document.addEventListener(ev, () => { pointerDown = 0; }, true);
+window.addEventListener("blur", () => { pointerDown = 0; });
+document.addEventListener("visibilitychange", () => { pointerDown = 0; });
 
 // The page polls in the background, which does not count as the owner being
 // there. Real clicks and keys tell the hub so (at most once a minute), which is
@@ -243,7 +248,7 @@ function render(s) {
   const accepted = s.rigs.filter((r) => r.state === "accepted");
   $("rigsTitle").classList.toggle("hidden", accepted.length === 0);
   $("empty").classList.toggle("hidden", s.rigs.length !== 0);
-  if (pointerDown) return; // rebuilding now would swallow the click that has started; the next poll catches up
+  if (pointerDown && Date.now() - pointerDown < 3000) return; // rebuilding now would swallow the click that has started; the next poll catches up
 
   const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
   $("newRigs").replaceChildren(...pending.map(newRigCard));
@@ -251,9 +256,13 @@ function render(s) {
   const codes = s.enrollments || [];
   $("openCodesBox").classList.toggle("hidden", codes.length === 0);
   $("openCodes").replaceChildren(...codes.map(codeRow));
-  if (focused) {
+  // Put the keyboard focus back only if the rebuild took it away, and without
+  // scrolling: a button the owner pressed earlier must not pull the page back
+  // every few seconds.
+  const lost = !document.activeElement || document.activeElement === document.body;
+  if (focused && lost && !document.querySelector("dialog[open]")) {
     const again = document.querySelector('[data-key="' + CSS.escape(focused) + '"]');
-    if (again) again.focus();
+    if (again) again.focus({ preventScroll: true });
   }
 }
 
@@ -336,7 +345,8 @@ function stat(value, label) {
 
 function commandLine(c) {
   const state = { queued: "waiting for the rig", sent: "sent to the rig", ok: "done", failed: "failed" }[c.state] || c.state;
-  return c.title + " — " + state + (c.detail && c.state === "failed" ? ": " + c.detail : "");
+  // what the rig said is shown for a success too ("nothing of mine was running" is news)
+  return c.title + " — " + state + (c.detail && (c.state === "failed" || c.state === "ok") ? ": " + c.detail : "");
 }
 
 // actOn() runs one dashboard action. A second press of the same button while

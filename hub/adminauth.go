@@ -97,7 +97,7 @@ func (h *hub) handleSetup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !codeOK {
-		h.authLog.printf("auth: wrong setup code from %s", key)
+		h.authLog.printf("auth: wrong setup code from %s", peerAddr(r))
 		httpx.WriteErr(w, http.StatusForbidden, "that setup code is not right")
 		return
 	}
@@ -165,7 +165,7 @@ func (h *hub) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !good {
-		h.authLog.printf("auth: wrong password from %s", key)
+		h.authLog.printf("auth: wrong password from %s", peerAddr(r))
 		httpx.WriteErr(w, http.StatusUnauthorized, "wrong password")
 		return
 	}

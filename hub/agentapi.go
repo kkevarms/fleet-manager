@@ -148,7 +148,7 @@ func (h *hub) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			State:   proto.StatePending,
 			Joined:  now,
 			Host:    host,
-			Remote:  clientKey(r),
+			Remote:  peerAddr(r),
 		}
 		s.Rigs = append(s.Rigs, rig)
 		resp = proto.EnrollResponse{RigID: rig.ID, RigKey: rigKey, PollSeconds: pollSeconds}
@@ -156,7 +156,7 @@ func (h *hub) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if e, ok := err.(*httpx.Error); ok && e.Status == http.StatusForbidden {
-			h.authLog.printf("auth: bad join code from %s", key)
+			h.authLog.printf("auth: bad join code from %s", peerAddr(r))
 		}
 		writeHubError(w, err)
 		return
@@ -185,7 +185,7 @@ func (h *hub) authRig(w http.ResponseWriter, r *http.Request) (rig rigRecord, ok
 		}
 	})
 	if !found {
-		h.authLog.printf("auth: rejected rig call from %s for rig %s", clientKey(r), quote(id))
+		h.authLog.printf("auth: rejected rig call from %s for rig %s", peerAddr(r), quote(id))
 		httpx.WriteErr(w, http.StatusUnauthorized, "this rig is not known to the hub (it may have been removed); run `fleet-agent join` again")
 		return rigRecord{}, false
 	}
@@ -201,6 +201,9 @@ const commandTTL = 30 * time.Minute
 // the hub offers it again.
 const redeliverAfter = 90 * time.Second
 
+// maxPerSync is the most commands handed to a rig in one check-in.
+const maxPerSync = 5
+
 // handleSync is the rig's check-in: it reports status and command results, and
 // receives the commands queued for it.
 func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
@@ -208,18 +211,14 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req proto.SyncRequest
-	if !httpx.DecodeJSONLimit(w, r, &req, maxAgentBody) {
-		return
-	}
 	now := h.now()
-	status := cleanStatus(req.Status)
-	host := cleanHost(req.Host)
 
+	// The rate limit comes before the body is read and cleaned: a refused call
+	// should cost almost nothing, whatever it sends.
 	h.mu.Lock()
 	rt := h.runtimeFor(rig.ID)
 	// A rig has no reason to call more than a few times a second; a faster one
-	// is broken or hostile, and answering costs the hub real work.
+	// is broken or hostile.
 	if h.minSyncGap > 0 && !rt.lastCall.IsZero() && time.Since(rt.lastCall) < h.minSyncGap {
 		h.mu.Unlock()
 		w.Header().Set("Retry-After", "1")
@@ -227,6 +226,17 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rt.lastCall = time.Now()
+	h.mu.Unlock()
+
+	var req proto.SyncRequest
+	if !httpx.DecodeJSONLimit(w, r, &req, maxAgentBody) {
+		return
+	}
+	status := cleanStatus(req.Status)
+	host := cleanHost(req.Host)
+
+	h.mu.Lock()
+	rt = h.runtimeFor(rig.ID)
 	rt.lastSeen = now
 	rt.status = status
 	var applied []*cmdRecord
@@ -249,20 +259,26 @@ func (h *hub) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []proto.Command
 	if rig.State == proto.StateAccepted {
+		// Old commands go first, whether the rig never fetched them or fetched
+		// them and never answered: a rig that comes back after a long time must
+		// not run an old stop or plan (and never ahead of a newer one).
+		for _, c := range rt.cmds {
+			if (c.State == "queued" || c.State == "sent") && now.Sub(c.Created) > commandTTL {
+				c.State, c.Done = "failed", now
+				c.Detail = "the rig did not answer within " + commandTTL.String() + ", so this was dropped; send it again"
+			}
+		}
 		for i, c := range rt.cmds {
 			switch {
-			case c.State == "queued" && now.Sub(c.Created) > commandTTL:
-				c.State, c.Done = "failed", now
-				c.Detail = "the rig did not check in for " + commandTTL.String() + ", so this was dropped; send it again"
 			case c.State == "sent" && now.Sub(c.Sent) > redeliverAfter:
 				if finishedAfter(rt.cmds[i+1:]) { // the rig has since done something newer: do not run this over it
 					c.State, c.Done = "failed", now
 					c.Detail = "no answer from the rig, and a newer command has run since"
-				} else if len(out) < 5 {
+				} else if len(out) < maxPerSync {
 					c.Sent = now
 					out = append(out, c.Cmd)
 				}
-			case c.State == "queued" && len(out) < 5:
+			case c.State == "queued" && len(out) < maxPerSync:
 				c.State, c.Sent = "sent", now
 				out = append(out, c.Cmd)
 			}

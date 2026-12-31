@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -242,14 +243,32 @@ func (t *throttle) forgive(key string) {
 
 // clientKey identifies the caller for throttling: the address of the TCP peer
 // (an IPv6 peer by its /64, since one machine can use billions of addresses in
-// it). Forwarding headers are deliberately ignored, since anyone can forge them.
+// it; a zone such as %eth0 is dropped, an IPv4-mapped address counts as IPv4).
+// Forwarding headers are deliberately ignored, since anyone can forge them.
 func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is6() {
+		if p, err := addr.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return addr.String()
+}
+
+// peerAddr is the caller's real address, for the owner to see and for the log.
+// (clientKey is for throttling only: for IPv6 it is a whole /64.)
+func peerAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
 	}
 	return host
 }

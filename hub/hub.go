@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -105,7 +107,7 @@ func (h *hub) runtimeFor(id string) *rigRuntime {
 }
 
 func (h *hub) audit(r *http.Request, format string, a ...any) {
-	log.Printf("audit: %s: %s", clientKey(r), fmt.Sprintf(format, a...))
+	log.Printf("audit: %s: %s", peerAddr(r), fmt.Sprintf(format, a...))
 }
 
 // rateLimitedLog writes at most one line per interval for rejected requests.
@@ -219,6 +221,9 @@ func sameOrigin(r *http.Request) bool {
 
 const sessionCookie = "fm_session"
 
+// maxAdminBody is the most a dashboard request may carry (a plan is a few hundred bytes).
+const maxAdminBody = httpx.DefaultMaxBody
+
 func (h *hub) epoch() string {
 	var e string
 	h.st.view(func(s *state) {
@@ -235,7 +240,7 @@ func (h *hub) requireSession(next http.Handler) http.Handler {
 		c, err := r.Cookie(sessionCookie)
 		// Something the owner did (not the page polling) keeps the session from going idle.
 		if err != nil || !h.sessions.valid(c.Value, h.epoch(), write) {
-			h.authLog.printf("auth: rejected %s %s from %s: no valid session", quote(r.Method), quote(r.URL.Path), clientKey(r))
+			h.authLog.printf("auth: rejected %s %s from %s: no valid session", quote(r.Method), quote(r.URL.Path), peerAddr(r))
 			httpx.WriteErr(w, http.StatusUnauthorized, "sign in required")
 			return
 		}
@@ -250,6 +255,20 @@ func (h *hub) requireSession(next http.Handler) http.Handler {
 				httpx.WriteErr(w, http.StatusUnsupportedMediaType, "send the request as Content-Type: application/json")
 				return
 			}
+			// Take the whole body before the handler runs, and check the
+			// session once more afterwards. A request whose body trickles in
+			// for 30 seconds must not get past a password reset (or a sign-out)
+			// that happened while it was on the way.
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAdminBody))
+			if err != nil {
+				httpx.WriteErr(w, http.StatusRequestEntityTooLarge, "the request body is too large or did not arrive")
+				return
+			}
+			if !h.sessions.valid(c.Value, h.epoch(), false) {
+				httpx.WriteErr(w, http.StatusUnauthorized, "sign in required")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		next.ServeHTTP(w, r)
 	})

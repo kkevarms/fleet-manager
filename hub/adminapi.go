@@ -84,7 +84,7 @@ func (h *hub) buildState() stateView {
 		}
 	})
 
-	var accepted, mining, attention, pending int
+	var accepted, mining, attention, pending, selfRun int
 	h.mu.Lock()
 	for _, r := range rigs {
 		rt := h.rt[r.ID]
@@ -149,6 +149,9 @@ func (h *hub) buildState() stateView {
 			if r.Plan != nil && !rv.PlanManaged { // it should be mining and is not
 				attention++
 			}
+			if rv.PlanManaged {
+				selfRun++
+			}
 		}
 		v.Rigs = append(v.Rigs, rv)
 	}
@@ -185,6 +188,8 @@ func (h *hub) buildState() stateView {
 		v.Headline = fmt.Sprintf("%d of %d %s need attention.", attention, accepted, plural(accepted, "rig", "rigs"))
 	case mining == accepted:
 		v.Headline = fmt.Sprintf("All %d %s %s mining.", accepted, plural(accepted, "rig", "rigs"), plural(accepted, "is", "are"))
+	case selfRun > 0:
+		v.Headline = fmt.Sprintf("%d of %d %s mining. The others have no plan yet, or use a miner you start yourself.", mining, accepted, plural(accepted, "rig", "rigs"))
 	default:
 		v.Headline = fmt.Sprintf("%d of %d %s mining. The others have no mining plan yet.", mining, accepted, plural(accepted, "rig", "rigs"))
 	}

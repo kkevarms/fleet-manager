@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -133,7 +134,10 @@ func existingStore() (*store, string, error) {
 	}
 	path := filepath.Join(dir, "hub.json")
 	if _, err := os.Stat(path); err != nil {
-		return nil, "", fmt.Errorf("there is no hub data at %s.\nStart fleet-hub once first. If your hub keeps its data somewhere else (another user, or FLEET_HUB_DATA), run this the same way as the hub.", dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, "", fmt.Errorf("there is no hub data at %s.\nStart fleet-hub once first. If your hub keeps its data somewhere else (another user, or FLEET_HUB_DATA), run this the same way as the hub.", dir)
+		}
+		return nil, "", fmt.Errorf("cannot read the hub data at %s: %w\n(run this as the user that runs the hub)", dir, err)
 	}
 	if err := fsperm.CheckPrivateDir(dir); err != nil {
 		return nil, "", err

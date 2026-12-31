@@ -423,16 +423,26 @@ func TestRigHealthAndHeadline(t *testing.T) {
 func TestRigReportsAreCleaned(t *testing.T) {
 	e := newHubEnv(t)
 	e.signIn()
-	rg := e.joinedRig("garage")
 	long := strings.Repeat("A", 5000)
+
+	// at enrolment ...
+	rg := e.joinedRig("evil\x1b]0;x\x07host")
+	if v := e.rigView(rg.id); strings.ContainsAny(v.Host.Hostname+v.Name, "\x1b\x07") {
+		t.Errorf("a hostname from enrolment was kept raw: %q / %q", v.Host.Hostname, v.Name)
+	}
+	// ... and, once the owner has accepted the rig, at every check-in
+	e.accept(rg)
 	e.sync(rg, proto.SyncRequest{
-		Host: proto.Host{Hostname: "evil\x1b]0;x\x07host", OS: long},
+		Host: proto.Host{Hostname: "evil\x1b]0;x\x07host2", OS: long, Arch: long, AgentVersion: long},
 		Status: proto.Status{GPUs: []proto.GPU{{Name: "<b>" + long}}, GPUError: long,
 			Miners: []proto.Miner{{Miner: long}}},
 	})
 	v := e.rigView(rg.id)
-	if strings.ContainsAny(v.Host.Hostname, "\x1b\x07") || len(v.Host.OS) > 32 || len(v.GPUs[0].Name) > 100 || len(v.GPUError) > 300 || len(v.Miners[0].Miner) > 48 {
-		t.Errorf("rig-supplied text was not cleaned: %+v", v)
+	if v.Host.Hostname != "evil]0;xhost2" {
+		t.Errorf("the accepted rig's new hostname was not stored cleaned: %q", v.Host.Hostname)
+	}
+	if len(v.Host.OS) > 32 || len(v.Host.Arch) > 32 || len(v.Host.AgentVersion) > 32 || len(v.GPUs[0].Name) > 100 || len(v.GPUError) > 300 || len(v.Miners[0].Miner) > 48 {
+		t.Errorf("rig-supplied text was not bounded: %+v", v)
 	}
 	// oversized bodies are refused
 	big := make([]byte, 300<<10)

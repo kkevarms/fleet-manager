@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,7 +103,7 @@ func TestLockoutEndsAndGrowsWithMoreMistakes(t *testing.T) {
 	}
 }
 
-func TestSetupAfterSetupIsRefusedCheaplyAndStillThrottled(t *testing.T) {
+func TestSetupAfterSetupIsRefusedAndStillThrottled(t *testing.T) {
 	e := newHubEnv(t)
 	e.signIn()
 	body := map[string]string{"code": e.setupCode, "password": "another long password"}
@@ -191,6 +194,25 @@ func TestClientKeys(t *testing.T) {
 	}
 	if got := key("garbage"); got != "garbage" {
 		t.Errorf("unparseable address key = %q", got)
+	}
+	// a link-local address carries a zone (%eth0); an attacker on the same
+	// network must not get a fresh bucket for every address they make up
+	z1, z2 := key("[fe80::1%eth0]:5555"), key("[fe80::dead:beef%eth0]:5555")
+	if z1 != z2 || strings.Contains(z1, "%") {
+		t.Errorf("zoned link-local addresses got separate or zoned keys: %q %q", z1, z2)
+	}
+	if got := key("[::ffff:192.168.1.7]:80"); got != "192.168.1.7" {
+		t.Errorf("an IPv4-mapped address should count as IPv4: %q", got)
+	}
+}
+
+func TestPeerAddrIsTheRealAddress(t *testing.T) {
+	r := &http.Request{RemoteAddr: "[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:1234"}
+	if got := peerAddr(r); got != "2001:db8:1:2:aaaa:bbbb:cccc:dddd" {
+		t.Errorf("peerAddr = %q (the owner needs the real address, not the /64)", got)
+	}
+	if got := peerAddr(&http.Request{RemoteAddr: "192.168.1.7:5"}); got != "192.168.1.7" {
+		t.Errorf("peerAddr = %q", got)
 	}
 }
 
@@ -296,16 +318,9 @@ func TestSignInThatRacesAPasswordResetIsRefused(t *testing.T) {
 	e := newHubEnv(t)
 	e.signIn()
 	// make checking the password take long enough to change it in the middle
-	start := time.Now()
-	derive(testPassword, []byte("0123456789abcdef"), 20000)
-	perIter := time.Since(start) / 20000
-	iter := int((400 * time.Millisecond) / perIter)
-	slow, err := func() (*adminCred, error) {
-		old := pbkdf2Iterations
-		pbkdf2Iterations = iter
-		defer func() { pbkdf2Iterations = old }()
-		return newAdminCred(testPassword)
-	}()
+	var slow *adminCred
+	var err error
+	withIterations(slowIterations(400*time.Millisecond), func() { slow, err = newAdminCred(testPassword) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,13 +334,7 @@ func TestSignInThatRacesAPasswordResetIsRefused(t *testing.T) {
 		}
 		done <- r
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(kdfSlots) == 0 { // the password check has started
-		if time.Now().After(deadline) {
-			t.Fatal("the sign-in never started checking the password")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForPasswordCheck(t)
 	other, _ := newAdminCred("a completely different password")
 	e.st.update(func(s *state) error { s.Admin = other; return nil })
 	r := <-done
@@ -575,8 +584,8 @@ func TestSessionCookieDiesWithTheBrowser(t *testing.T) {
 	}
 }
 
-// The setup code is never compared by plain hash: check that a wrong code of
-// the right shape costs the same KDF path (it only needs to be refused).
+// Whatever a wrong setup code looks like (empty, wrong, enormous, a hash of
+// the right one), the hub stays in setup state and refuses it.
 func TestWrongSetupCodesAreRefused(t *testing.T) {
 	e := newHubEnv(t)
 	for _, code := range []string{"", "AAAA-AAAA-AAAA", strings.Repeat("A", 500), fmt.Sprintf("%x", sha256.Sum256([]byte(e.setupCode)))} {
@@ -587,5 +596,226 @@ func TestWrongSetupCodesAreRefused(t *testing.T) {
 	}
 	if got := e.do(e.admin, "GET", "/api/session", nil, nil).json(t)["state"]; got != "setup" {
 		t.Errorf("a wrong setup code changed the hub: %v", got)
+	}
+}
+
+// slowIterations is how many PBKDF2 rounds take about d on this machine, for
+// tests that need to change something while a password is being checked.
+func slowIterations(d time.Duration) int {
+	start := time.Now()
+	derive("x", []byte("0123456789abcdef"), 20000)
+	per := time.Since(start) / 20000
+	if per <= 0 {
+		per = time.Nanosecond
+	}
+	return int(d / per)
+}
+
+func withIterations(n int, fn func()) {
+	old := pbkdf2Iterations
+	pbkdf2Iterations = n
+	defer func() { pbkdf2Iterations = old }()
+	fn()
+}
+
+func waitForPasswordCheck(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(kdfSlots) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the request never started checking the password")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// If `fleet-hub setup-code` replaces the code while someone is entering the old
+// one, the old one must not finish setting the hub up.
+func TestSetupWithACodeThatIsReplacedMidwayIsRefused(t *testing.T) {
+	e := newHubEnv(t)
+	var slow *adminCred
+	withIterations(slowIterations(400*time.Millisecond), func() { slow, _ = newSetupSecret(e.setupCode) })
+	e.st.update(func(s *state) error { s.SetupCode = slow; return nil })
+
+	done := make(chan result, 1)
+	go func() {
+		r, err := e.try(e.newClient(), "POST", "/api/setup", map[string]string{"code": e.setupCode, "password": testPassword}, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- r
+	}()
+	waitForPasswordCheck(t)
+	replacement, _ := newSetupSecret("ZZZZ-ZZZZ-ZZZZ")
+	e.st.update(func(s *state) error { s.SetupCode = replacement; return nil })
+	if r := <-done; r.code != 403 {
+		t.Errorf("a setup code that was replaced during the check still worked: %d %s", r.code, r.body)
+	}
+	if got := e.do(e.newClient(), "GET", "/api/session", nil, nil).json(t)["state"]; got != "setup" {
+		t.Errorf("the hub left setup state: %v", got)
+	}
+}
+
+// A dashboard request that was accepted before a password reset, but whose body
+// is still on its way, must not take effect after the reset.
+func TestRequestStartedBeforeAResetCannotFinishAfterIt(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	cookie := e.sessionCookie(e.admin)
+	addr := e.ts.Listener.Addr().String()
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	body := `{"uses":20,"minutes":120}`
+	fmt.Fprintf(conn, "POST /api/enrollments HTTP/1.1\r\nHost: %s\r\nCookie: %s=%s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+		addr, sessionCookie, cookie, len(body))
+	time.Sleep(300 * time.Millisecond) // the hub has read the headers and is waiting for the body
+
+	secret, _ := newSetupSecret("ABCD-EFGH-JKMN")
+	e.st.update(func(s *state) error { s.Admin, s.SetupCode, s.Enrollments = nil, secret, nil; return nil })
+	io.WriteString(conn, body)
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("a request that began before the reset finished after it: %d", resp.StatusCode)
+	}
+	e.st.view(func(s *state) {
+		if len(s.Enrollments) != 0 {
+			t.Errorf("a join code was made after the password was reset: %+v", s.Enrollments)
+		}
+	})
+}
+
+func TestUnansweredCommandsExpireWhateverTheirState(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	rg := e.joinedRig("garage")
+	e.accept(rg)
+
+	// handed over, never answered, and the rig goes dark for three days
+	e.api("POST", "/api/rigs/"+rg.id+"/stop", nil)
+	if resp, _ := e.sync(rg, proto.SyncRequest{}); len(resp.Commands) != 1 {
+		t.Fatalf("first delivery: %+v", resp.Commands)
+	}
+	e.clock.Advance(72 * time.Hour)
+	e.do(e.admin, "POST", "/api/login", map[string]string{"password": testPassword}, nil) // the owner's session ended meanwhile
+	if resp, _ := e.sync(rg, proto.SyncRequest{}); len(resp.Commands) != 0 {
+		t.Errorf("a three-day-old command was handed to a rig that came back: %+v", resp.Commands)
+	}
+	if v := e.rigView(rg.id); v.Commands[0].State != "failed" || !strings.Contains(v.Commands[0].Detail, "send it again") {
+		t.Errorf("the owner should be told it was dropped: %+v", v.Commands[0])
+	}
+
+	// an old plan that was sent, then a newer stop that was not: neither runs
+	e.api("POST", "/api/rigs/"+rg.id+"/plan", map[string]any{"plan": testPlan})
+	e.sync(rg, proto.SyncRequest{})
+	e.clock.Advance(5 * time.Minute)
+	e.api("POST", "/api/rigs/"+rg.id+"/stop", nil)
+	e.clock.Advance(40 * time.Minute)
+	if resp, _ := e.sync(rg, proto.SyncRequest{}); len(resp.Commands) != 0 {
+		t.Errorf("the rig came back to old orders: %+v", resp.Commands)
+	}
+}
+
+func TestACallThatIsTooEarlyIsRefusedBeforeItsBodyIsRead(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	rg := e.joinedRig("garage")
+	e.h.minSyncGap = time.Hour
+	if _, r := e.sync(rg, proto.SyncRequest{}); r.code != 200 {
+		t.Fatal(r.code)
+	}
+	r := e.do(&http.Client{Transport: e.ts.Client().Transport}, "POST", proto.SyncPath, []byte("this is not JSON"),
+		map[string]string{proto.RigIDHeader: rg.id, "Authorization": "Bearer " + rg.key})
+	if r.code != 429 {
+		t.Errorf("a too-early call with an unreadable body = %d, want 429 (the body should not even be looked at)", r.code)
+	}
+}
+
+func TestAtMostFiveCommandsAreHandedOverPerCheckIn(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	rg := e.joinedRig("garage")
+	e.accept(rg)
+	for i := 0; i < 8; i++ {
+		e.api("POST", "/api/rigs/"+rg.id+"/stop", nil)
+	}
+	first, _ := e.sync(rg, proto.SyncRequest{})
+	second, _ := e.sync(rg, proto.SyncRequest{})
+	if len(first.Commands) != maxPerSync || len(second.Commands) != 3 {
+		t.Errorf("handed over %d then %d commands, want %d then 3", len(first.Commands), len(second.Commands), maxPerSync)
+	}
+	seen := map[string]bool{}
+	for _, c := range append(first.Commands, second.Commands...) {
+		if seen[c.ID] {
+			t.Errorf("command %s was handed over twice", c.ID)
+		}
+		seen[c.ID] = true
+	}
+}
+
+func TestRigsAreListedWaitingFirstInTheOrderTheyArrived(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	zeta := e.joinedRig("zeta")
+	alpha := e.joinedRig("alpha")
+	e.accept(zeta)
+	e.accept(alpha)
+	e.clock.Advance(time.Minute)
+	first := e.joinedRig("zz-arrived-first")
+	e.clock.Advance(time.Minute)
+	second := e.joinedRig("aa-arrived-second")
+	var got []string
+	for _, r := range e.state().Rigs {
+		got = append(got, r.ID)
+	}
+	want := []string{first.id, second.id, alpha.id, zeta.id}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("order = %v, want waiting rigs in arrival order, then accepted rigs by name: %v", got, want)
+	}
+}
+
+// A miner the agent only configures (it never starts it) is not "down" just
+// because no process of it is running.
+func TestRigWithAConfigOnlyMinerIsNotAProblem(t *testing.T) {
+	e := newHubEnv(t)
+	e.signIn()
+	rg := e.joinedRig("garage")
+	e.accept(rg)
+	e.sync(rg, proto.SyncRequest{Status: proto.Status{GPUs: []proto.GPU{{TempC: 50}}}})
+	setPlan := func(miner string) {
+		e.st.update(func(s *state) error {
+			s.rig(rg.id).Plan = &planSummary{Miner: miner, Algo: "a", PoolURL: "p", Worker: "w", WalletPrimary: "x"}
+			return nil
+		})
+	}
+	setPlan("qli") // runs from its own config file
+	v := e.rigView(rg.id)
+	if !v.PlanManaged || e.state().Attention != 0 {
+		t.Errorf("config-only plan: managed=%v attention=%d, want true/0", v.PlanManaged, e.state().Attention)
+	}
+	if h := e.state().Headline; !strings.Contains(h, "start yourself") || strings.Contains(h, "no mining plan yet") {
+		t.Errorf("headline for a rig with a plan it runs itself: %q", h)
+	}
+	setPlan("onezero") // started by the agent: idle means something is wrong
+	if v := e.rigView(rg.id); v.PlanManaged || e.state().Attention != 1 {
+		t.Errorf("a started-by-the-agent plan with no miner running: managed=%v attention=%d, want false/1", v.PlanManaged, e.state().Attention)
+	}
+}
+
+func TestCommandLineSaysWhenItCannotReadTheHubData(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "afile")
+	os.WriteFile(file, []byte("x"), 0o600)
+	t.Setenv("FLEET_HUB_DATA", file) // hub.json "inside" a file: not "missing", just unreadable
+	err := run([]string{"reset-password"}, io.Discard)
+	if err == nil || strings.Contains(err.Error(), "no hub data") || !strings.Contains(err.Error(), "cannot read") {
+		t.Errorf("an unreadable folder was reported as a missing hub: %v", err)
 	}
 }
