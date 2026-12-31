@@ -34,6 +34,14 @@ $origSafePath = ${function:Test-SafePath}
 $origGetFile = ${function:Get-File}
 function Test-SafePath([string]$Name, [string]$Path) { & $origSafePath $Name ('C:' + ($Path -replace '/', '\')) }
 function Get-File([string]$Url, [string]$Out) { & $origGetFile $Url $Out; & chmod +x $Out }
+# Start-Process on Linux has no -WindowStyle, which install.ps1 uses (hidden) to run a program that would
+# not stay up. Drop it and run the real command.
+function Start-Process {
+    param([string]$FilePath, $ArgumentList, [switch]$PassThru, $WindowStyle, $RedirectStandardOutput, $RedirectStandardError)
+    $a = @{} + $PSBoundParameters
+    $a.Remove('WindowStyle')
+    Microsoft.PowerShell.Management\Start-Process @a
+}
 function Test-Admin { return $script:Admin }
 function Get-Arch { return 'amd64' }
 function Set-PrivateFolder([string]$Path, [bool]$LocalService) { New-Item -ItemType Directory -Force -Path $Path | Out-Null; & chmod 700 $Path; Note "private $Path $LocalService" }
@@ -72,6 +80,10 @@ function Throws([scriptblock]$sb, [string]$pattern) {
 }
 function Capture([scriptblock]$sb) { return (& $sb 6>&1 *>&1 | Out-String) }
 
+# Loading the script the way this harness does must print nothing and start nothing.
+$loaded = (& { . $Script } 6>&1 *>&1 | Out-String)
+Check ($loaded.Trim() -eq '') 'dot-sourcing the script starts nothing'
+
 $install = Join-Path $Root 'Program Files/FleetManager'
 $agentData = Join-Path $Root 'ProgramData/FleetAgent'
 $hubData = Join-Path $Root 'ProgramData/FleetHub'
@@ -92,21 +104,27 @@ try {
     # ---- input checks ----------------------------------------------------------
     Check (Throws { Test-Tag 'v1.2.3;id' } 'release name') 'a version with shell characters is refused'
     Check (Throws { Test-Tag '1.2.3' } 'release name') 'a version without v is refused'
+    Check (Throws { Test-Tag "v1.2.3`n" } 'release name') 'a version with a trailing newline is refused'
+    Check (Throws { Test-Tag 'V1.2.3' } 'release name') 'a version with a capital V is refused'
+    Check (Throws { Test-Tag 'v1.2.3.4' } 'release name') 'a version with four parts is refused'
+    Check (Throws { Test-Tag 'v1.2.3-' } 'release name') 'a version with an empty suffix is refused'
+    Check (Throws { Test-Tag ('v1.2.3-' + ('a' * 40)) } 'release name') 'a very long version is refused'
     Test-Tag 'latest'; Test-Tag 'v1.2.3'; Test-Tag 'v1.2.3-rc.1'
     Check $true 'good versions are accepted'
     Check (Throws { Test-JoinCode 'hello' } 'not a join code') 'a join code must start with FM1.'
     Check (Throws { Test-JoinCode 'FM1.abc;calc' } 'never has') 'a join code with shell characters is refused'
     Check (Throws { Test-JoinCode 'FM1.$(calc)' } 'never has') 'a join code with substitution is refused'
+    Check (Throws { Test-JoinCode "FM1.abc`n" } 'never has') 'a join code with a trailing newline is refused'
     Test-JoinCode 'FM1.abc-DEF_123'
     Check $true 'a good join code is accepted'
-    foreach ($bad in @('C:\Program Files\x"y', 'C:\a;b', 'C:\a&b', 'C:\a%b', 'relative\path', 'C:\a\..\b', 'C:\a`nb', '\\server\share', 'C:\a$b', "C:\a'b")) {
+    foreach ($bad in @("C:\ProgramData\x`n", 'C:\Program Files\x"y', 'C:\a;b', 'C:\a&b', 'C:\a%b', 'relative\path', 'C:\a\..\b', 'C:\a`nb', '\\server\share', 'C:\a$b', "C:\a'b")) {
         Check (Throws { & $origSafePath 'X' $bad } 'X') "path '$bad' is refused"
     }
     foreach ($ok in @('C:\Program Files\FleetManager', 'C:\ProgramData\FleetAgent', 'D:\Fleet (x64)\a-b_c.d')) {
         & $origSafePath 'X' $ok
         Check $true "path '$ok' is accepted"
     }
-    foreach ($bad in @('http://example.com/r', 'ftp://x/y', 'https://x/a b', 'https://x/$(id)', 'https://x/a?b=c', 'https://x/a;b')) {
+    foreach ($bad in @("https://example.com/r`n", 'http://example.com/r', 'ftp://x/y', 'https://x/a b', 'https://x/$(id)', 'https://x/a?b=c', 'https://x/a;b')) {
         $env:FLEET_BASE_URL = $bad
         Check (Throws { Get-BaseUrl 'latest' } 'download address') "download address '$bad' is refused"
     }
@@ -123,16 +141,21 @@ try {
     Check (Throws { Invoke-Action } "unknown command 'explode'") 'an unknown command is refused'
     $script:Action = 'uninstall'; $script:Target = ''
     Check (Throws { Invoke-Action } 'uninstall what') 'uninstall needs hub or agent'
+    $script:Action = 'agent'; $script:Target = 'FM1.abcdef'
+    Check (Throws { Invoke-Action } 'Did you mean:  agent -Join FM1.abcdef') 'a join code without -Join is not silently ignored'
+    $script:Action = 'hub'; $script:Target = 'whatever'
+    Check (Throws { Invoke-Action } "unexpected 'whatever'") 'an unexpected word is refused'
+    $script:Target = ''
     $script:Action = 'help'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::SystemDefault
     Check ((Capture { Invoke-Action }) -match 'install.ps1 agent \[-Join CODE\]') 'help lists the commands'
     Check (([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) -ne 0) 'downloads are set up to use TLS 1.2 (older Windows PowerShell defaults to less)'
     $script:Action = 'version'
     Check ((Capture { Invoke-Action }) -match 'not from a release') 'an unstamped script says so'
-    $savedStamp = $script:StampedVersion
-    $script:StampedVersion = 'v1.2.3'
+    $savedStamp = $script:FleetStampedVersion
+    $script:FleetStampedVersion = 'v1.2.3'
     Check ((Capture { Invoke-Action }) -match 'install.ps1 v1.2.3') 'a stamped script says its version'
-    $script:StampedVersion = $savedStamp
+    $script:FleetStampedVersion = $savedStamp
     $script:Action = 'agent'
     $env:FLEET_JOIN_CODE = 'nonsense'
     Check (Throws { Invoke-Action } 'not a join code') 'a join code from the environment is checked'
@@ -141,6 +164,32 @@ try {
     Check (Throws { Invoke-Action } 'release name') 'a bad -Version is refused'
     $script:Version = ''
     $script:Action = 'help'
+
+    # a stamped script downloads its own release; -Version overrides it
+    $savedGetFile = ${function:Get-File}
+    ${function:Get-File} = { param([string]$Url, [string]$Out) $script:LastUrl = $Url; throw 'stub: no network' }
+    $env:FLEET_BASE_URL = ''
+    $script:Action = 'agent'
+    $script:FleetStampedVersion = 'v1.2.3'
+    Check (Throws { Invoke-Action } 'stub: no network') 'a stamped script goes to download'
+    Check ($script:LastUrl -eq 'https://github.com/kkevarms/fleet-manager/releases/download/v1.2.3/SHA256SUMS') 'a stamped script downloads its own release'
+    $script:Version = 'v2.0.0'
+    Check (Throws { Invoke-Action } 'stub: no network') '-Version goes to download'
+    Check ($script:LastUrl -eq 'https://github.com/kkevarms/fleet-manager/releases/download/v2.0.0/SHA256SUMS') '-Version overrides the stamped release'
+    $script:Version = ''
+    $script:FleetStampedVersion = $savedStamp
+    Check (Throws { Invoke-Action } 'stub: no network') 'an unstamped script goes to download'
+    Check ($script:LastUrl -eq 'https://github.com/kkevarms/fleet-manager/releases/latest/download/SHA256SUMS') 'an unstamped script downloads the newest release'
+    ${function:Get-File} = $savedGetFile
+    $env:FLEET_BASE_URL = "file://$Release"
+    Check ((& $tmpEntries) -eq 0) 'the refused downloads left no temporary folder'
+    $script:Action = 'help'
+
+    # a service that never touches its data folder is called out
+    $script:FleetDataWait = 1
+    $w = Capture { Confirm-DataFolder (Join-Path $Root 'nowhere/agent.token') 'the agent' }
+    Check ($w -match 'has not used its data folder' -and $w -match 'Restart this computer') 'a service that does not use its data folder is reported'
+    $script:FleetDataWait = 15
 
     # ---- run the way the one-line command runs it: as a script block, arguments after ------
     $self = (Get-Process -Id $PID).Path
@@ -255,9 +304,24 @@ try {
     Check ($null -ne $state -and $state.rigs[0].pairing_code -eq $pairing -and $state.rigs[0].state -eq 'pending') 'agent: the rig appears on the dashboard with the same pairing code'
 
     $agentStops = LogCount '^stop Fleet Manager agent'
-    $again = Capture { Install-FleetProgram 'agent' $enr.code 'latest' $true }
-    Check ($again -match 'already installed' -and $again -match 'already paired') 'agent: second run changes nothing'
+    $startsBefore = LogCount '^start Fleet Manager agent'
+    $again = Capture { Install-FleetProgram 'agent' '' 'latest' $true }
+    Check ($again -match 'already installed' -and $again -match 'paired with a hub already' -and $again -notmatch 'press Add a rig and paste') 'agent: second run changes nothing and does not ask to pair again'
     Check ((LogCount '^stop Fleet Manager agent') -eq $agentStops) 'agent: second run did not stop the running agent'
+    Check ((LogCount '^start Fleet Manager agent') -eq $startsBefore) 'agent: second run did not start it again'
+
+    # a rig the hub forgot joins again with a new code, without leaving first
+    $enr2 = Invoke-RestMethod -SkipCertificateCheck -Method Post -Uri "https://127.0.0.1:$HubPort/api/enrollments" -ContentType 'application/json' -Body (@{ uses = 1; minutes = 30 } | ConvertTo-Json) -WebSession $web
+    $oldPairing = [IO.File]::ReadAllText((Join-Path $agentData 'hub.json'))
+    $re = Capture { Install-FleetProgram 'agent' $enr2.code 'latest' $true }
+    Check ($re -match 'paired before' -and $re -match 'Pairing code:') 'agent: a paired rig joins again with a new code'
+    Check ([IO.File]::ReadAllText((Join-Path $agentData 'hub.json')) -ne $oldPairing) 'agent: the new pairing replaced the old one'
+    Check ($re -notmatch 'not running yet') 'agent: the start-it-yourself line is not shown when the task starts it'
+    # the same code a second time does not work; the rig keeps its pairing and the install still succeeds
+    $newPairing = [IO.File]::ReadAllText((Join-Path $agentData 'hub.json'))
+    $stale = Capture { Install-FleetProgram 'agent' $enr2.code 'latest' $true }
+    Check ($stale -match 'That code did not work' -and $stale -match 'forgotten') 'agent: a code that does not work is explained'
+    Check ([IO.File]::ReadAllText((Join-Path $agentData 'hub.json')) -eq $newPairing) 'agent: a code that does not work leaves the pairing alone'
 
     # an update replaces the program, keeps the pairing, and warns about the miner
     $env:FLEET_BASE_URL = "file://$Release2"
@@ -267,6 +331,16 @@ try {
     Check ((LogCount '^stop Fleet Manager agent') -eq $agentStops + 1) 'agent: update stopped the agent once, before replacing it'
     Check ((Invoke-Program $agentExe @('version')).Text -eq 'fleet-agent v9.9.10') 'agent: the new program is in place'
     Check (Test-Path (Join-Path $agentData 'hub.json')) 'agent: the update kept the pairing'
+    # the same version name with different bytes is not "already installed"
+    $assetHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $Release2 'fleet-agent-windows-amd64.exe')).Hash
+    Stop-FleetTask 'Fleet Manager agent' $agentExe   # a running program cannot be written to
+    $bytes = [IO.File]::ReadAllBytes($agentExe) + [byte[]](0)
+    [IO.File]::WriteAllBytes($agentExe, $bytes)
+    $startsBefore = LogCount '^start Fleet Manager agent'
+    $swap = Capture { Install-FleetProgram 'agent' '' 'latest' $true }
+    Check ($swap -match 'Updating fleet-agent v9.9.10 to v9.9.10') 'agent: same version with different bytes is replaced'
+    Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $agentExe).Hash -eq $assetHash) 'agent: the replaced program is the release one'
+    Check ((LogCount '^start Fleet Manager agent') -eq $startsBefore + 1) 'agent: a replaced program is started again'
     $env:FLEET_BASE_URL = "file://$Release"
 
     # a join that fails is reported, and the agent is still installed
@@ -278,6 +352,21 @@ try {
     Check ($failOut -match 'NOT paired yet') 'agent: a failed join says so'
     Check (-not (Test-Path (Join-Path $agentData 'hub.json'))) 'agent: no pairing saved for a failed join'
 
+    # a program that will not stay running is reported, with what it printed
+    $badDir = Join-Path $Root 'rel-wont-run'
+    New-Item -ItemType Directory -Path $badDir | Out-Null
+    $fakeProgram = "#!/bin/sh`nif [ `"`$1`" = version ]; then echo 'fleet-agent v8.8.8'; exit 0; fi`necho 'it cannot start: reason XYZ' >&2`nexit 3`n"
+    [IO.File]::WriteAllText((Join-Path $badDir 'fleet-agent-windows-amd64.exe'), $fakeProgram)
+    $badHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $badDir 'fleet-agent-windows-amd64.exe')).Hash.ToLower()
+    [IO.File]::WriteAllText((Join-Path $badDir 'SHA256SUMS'), "$badHash  fleet-agent-windows-amd64.exe`n")
+    $env:FLEET_BASE_URL = "file://$badDir"
+    $wontOut = ''
+    $wontMsg = ''
+    $wontOut = Capture { try { Install-FleetProgram 'agent' '' 'latest' $true } catch { $script:wontMsg = $_.Exception.Message } }
+    Check ($wontMsg -match 'did not start') 'agent: a service that exits at once is an error'
+    Check ($wontOut -match 'did not stay running' -and $wontOut -match 'reason XYZ') 'agent: the reason it stopped is shown'
+    $env:FLEET_BASE_URL = "file://$Release"
+
     # the agent without a service
     Stop-FleetTask 'Fleet Manager agent' $agentExe
     Unregister-FleetTask 'Fleet Manager agent'
@@ -288,10 +377,11 @@ try {
     # ---- uninstall --------------------------------------------------------------------------
     Check (Throws { Uninstall-Fleet 'everything' $false } 'uninstall what') 'uninstall of something else is refused'
     $stopsBefore = LogCount '^stop Fleet Manager agent'
+    $unregBefore = LogCount '^unregister Fleet Manager agent'
     $un = Capture { Uninstall-Fleet 'agent' $false }
     Check ((LogCount '^stop Fleet Manager agent') -eq $stopsBefore + 1) 'uninstall stops the program before removing it'
     Check (-not (Test-Path $agentExe) -and (Test-Path $agentData) -and $un -match 'Kept your data') 'uninstall keeps the data'
-    Check ((LogHas 'unregister Fleet Manager agent') -or $true) 'uninstall removes the task'
+    Check ((LogCount '^unregister Fleet Manager agent') -eq $unregBefore + 1) 'uninstall removes the startup task'
     $other = Join-Path $Root 'ProgramData/Precious'
     New-Item -ItemType Directory -Path $other | Out-Null
     Set-Content -LiteralPath (Join-Path $other 'agent.token') -Value 'x'
@@ -316,12 +406,33 @@ try {
     # so no shorter copy of the file can install.
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
     $loose = @($ast.EndBlock.Statements | Where-Object { $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] })
-    $calls = @($loose | Where-Object { $_.Extent.Text -match 'Invoke-Main' })
     $lastLoose = $loose[$loose.Count - 1]
+    $calls = @($loose | Where-Object { $_.Extent.Text -match 'Invoke-Main' })
     Check ($calls.Count -eq 1 -and $calls[0] -eq $lastLoose) 'only the last statement of the script starts the installer'
-    $others = @($loose | Where-Object { $_ -ne $lastLoose } | ForEach-Object { $_.Extent.Text.Split("`n")[0].Trim() })
-    $allowed = @($others | Where-Object { $_ -notmatch '^(Set-StrictMode|\$ErrorActionPreference|\$script:[A-Za-z]+ = )' })
-    Check ($allowed.Count -eq 0) "no other statement does anything but set a variable ($($allowed -join '; '))"
+    # every other loose statement must be a plain assignment of a constant, or Set-StrictMode
+    $notPlain = @()
+    foreach ($st in $loose) {
+        if ($st -eq $lastLoose) { continue }
+        $plain = $false
+        if ($st -is [System.Management.Automation.Language.AssignmentStatementAst]) {
+            $active = $st.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -or $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -or $n -is [System.Management.Automation.Language.SubExpressionAst] -or $n -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true)
+            $plain = (@($active).Count -eq 0)
+        } elseif ($st -is [System.Management.Automation.Language.PipelineAst] -and $st.PipelineElements.Count -eq 1 -and $st.PipelineElements[0] -is [System.Management.Automation.Language.CommandAst]) {
+            $plain = ($st.PipelineElements[0].GetCommandName() -eq 'Set-StrictMode')
+        }
+        if (-not $plain) { $notPlain += $st.Extent.Text.Split("`n")[0].Trim() }
+    }
+    Check ($notPlain.Count -eq 0) "no other statement does anything but set a variable to a constant ($($notPlain -join '; '))"
+
+    # ---- a Public network is called out ------------------------------------------------
+    function Test-PublicNetwork { return $true }
+    $pub = Capture { Install-FleetProgram 'hub' '' 'latest' $true }
+    Check ($pub -match 'treats one of this computer''s networks as Public') 'hub: a Public network is called out'
+    # when the hub's own command cannot show a setup code, a new hub is not told to sign in
+    Set-Content -LiteralPath (Join-Path $env:FLEET_HUB_DATA 'hub.json') -Value 'this is not hub data'
+    $noCode = Capture { Install-FleetProgram 'hub' '' 'latest' $true }
+    Check ($noCode -notmatch 'Sign in with your password' -and $noCode -match 'Get the setup code with' -and $noCode -match 'could not get it itself') 'hub: a setup code that cannot be shown is not mistaken for a password'
+    Uninstall-Fleet 'hub' $true 6>&1 | Out-Null
 }
 finally {
     foreach ($p in $script:Procs.Values) { if ($p -and -not $p.HasExited) { $p.Kill() } }

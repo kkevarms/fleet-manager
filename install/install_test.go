@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,7 +206,7 @@ func newSandbox(t *testing.T, relDir string) *sandbox {
 	if !regexp.MustCompile(`^[A-Za-z0-9._/-]+$`).MatchString(root) {
 		t.Skipf("temporary folder %q has characters the installer does not accept in paths", root)
 	}
-	for name, body := range map[string]string{"systemctl": fakeSystemctl, "runuser": fakeRunuser} {
+	for name, body := range map[string]string{"systemctl": fakeSystemctl, "runuser": fakeRunuser, "journalctl": fakeJournalctl} {
 		if err := os.WriteFile(filepath.Join(s.fakeBin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -618,12 +619,35 @@ func TestHubThenRigEndToEnd(t *testing.T) {
 		}
 	}
 	restarts := s.countCalls("restart fleet-agent.service")
-	again := s.mustRun("agent", "--join", joinCode)
-	if !strings.Contains(again, "already installed") || !strings.Contains(again, "already paired") {
-		t.Errorf("second run should say it is already done:\n%s", again)
+	again := s.mustRun("agent")
+	if !strings.Contains(again, "already installed") || !strings.Contains(again, "paired with a hub already") || strings.Contains(again, "paste the command") {
+		t.Errorf("second run should say it is already done, and not ask to pair again:\n%s", again)
 	}
 	if n := s.countCalls("restart fleet-agent.service"); n != restarts {
 		t.Errorf("an unchanged agent was restarted (%d -> %d restarts)", restarts, n)
+	}
+	// a rig the hub forgot joins again with a new code, without leaving first,
+	// and the same code a second time changes nothing
+	_, enr2 := d.do("POST", "/api/enrollments", map[string]int{"uses": 1, "minutes": 30})
+	code2, _ := enr2["code"].(string)
+	pairedBefore := readFile(t, filepath.Join(s.agentData, "hub.json"))
+	re := s.mustRun("agent", "--join", code2)
+	if !strings.Contains(re, "paired before") || !strings.Contains(re, "Pairing code:") || strings.Contains(re, "not running yet") {
+		t.Errorf("a paired rig should join again with a new code:\n%s", re)
+	}
+	if readFile(t, filepath.Join(s.agentData, "hub.json")) == pairedBefore {
+		t.Error("joining again kept the old pairing")
+	}
+	pairedAfter := readFile(t, filepath.Join(s.agentData, "hub.json"))
+	stale := s.mustRun("agent", "--join", code2)
+	if !strings.Contains(stale, "That code did not work") || !strings.Contains(stale, "forgotten") {
+		t.Errorf("a code that does not work should be explained, without failing the install:\n%s", stale)
+	}
+	if readFile(t, filepath.Join(s.agentData, "hub.json")) != pairedAfter {
+		t.Error("a code that did not work changed the pairing")
+	}
+	if n := s.countCalls("restart fleet-agent.service"); n != restarts {
+		t.Errorf("pairing again must not restart the agent (%d -> %d)", restarts, n)
 	}
 	// and the hub, once it has a password, does not hand out a new setup code
 	hubAgain := s.mustRun("hub")
@@ -678,6 +702,13 @@ func TestHubThenRigEndToEnd(t *testing.T) {
 	}
 	if s.countCalls("disable --now fleet-hub.service") == 0 {
 		t.Error("uninstall did not stop the hub service")
+	}
+	if s.realUser {
+		// --purge removes the user only when it is the one the installer makes
+		// (fleet-hub); a user someone named with FLEET_HUB_USER is theirs
+		if _, err := user.Lookup(s.userName); err != nil {
+			t.Errorf("--purge deleted %s, a user that is not the installer's own fleet-hub: %v", s.userName, err)
+		}
 	}
 }
 
@@ -854,6 +885,10 @@ func TestInputsAreChecked(t *testing.T) {
 		{"version with shell characters", nil, []string{"agent", "--version", "v1.2.3" + inj}, "release name"},
 		{"version with path parts", nil, []string{"agent", "--version", "../../x"}, "release name"},
 		{"version without v", nil, []string{"agent", "--version", "1.2.3"}, "release name"},
+		{"version with four parts", nil, []string{"agent", "--version", "v1.2.3.4"}, "release name"},
+		{"version with a suffix but no dash", nil, []string{"agent", "--version", "v1.2.3rc1"}, "release name"},
+		{"version with an empty suffix", nil, []string{"agent", "--version", "v1.2.3-"}, "release name"},
+		{"version with a newline", nil, []string{"agent", "--version", "v1.2.3\nv1.2.3"}, "release name"},
 		{"unknown option", nil, []string{"agent", "--frobnicate"}, "unknown option"},
 		{"unknown command", nil, []string{"explode"}, "unknown command"},
 		{"uninstall of nothing", nil, []string{"uninstall"}, "uninstall what"},
@@ -1013,33 +1048,144 @@ func TestPurgeOnlyDeletesFoldersThatAreClearlyOurs(t *testing.T) {
 func TestCutShortScriptDoesNothing(t *testing.T) {
 	needBuild(t)
 	s := newSandbox(t, release(t, "v9.9.9"))
-	lines := bytes.SplitAfter(scriptSrc, []byte("\n"))
+	lines := strings.Split(string(scriptSrc), "\n")
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
 	if len(lines) < 100 {
 		t.Fatal("script is shorter than expected")
 	}
-	last := len(lines) - 1
-	for lines[last] == nil || len(lines[last]) == 0 {
-		last--
+	if !strings.HasPrefix(lines[len(lines)-1], "_fleet_installer ") {
+		t.Fatalf("the script must end by starting itself, so a cut-short copy cannot run; last line: %q", lines[len(lines)-1])
 	}
-	if !bytes.HasPrefix(lines[last], []byte("main ")) {
-		t.Fatalf("the script must end by starting itself, so a cut-short copy cannot run; last line: %q", lines[last])
-	}
-	// every cut at a line end, plus cuts in the middle of the last line
-	var cuts []int
-	off := 0
-	for i := 0; i < last; i++ {
-		off += len(lines[i])
-		cuts = append(cuts, off)
-	}
-	// (the last byte is only the final newline: without it the script is whole)
-	for i := 1; i < len(bytes.TrimRight(lines[last], "\n")); i++ {
-		cuts = append(cuts, off+i)
-	}
-	for _, cut := range cuts {
-		out, _ := s.runShell("sh", scriptSrc[:cut], "hub")
-		if exists(s.libexec) || exists(s.units) || exists(s.hubData) || len(s.calls()) > 1 {
-			t.Fatalf("a script cut at byte %d (of %d) installed something:\n...%s\n%s", cut, len(scriptSrc), tail(scriptSrc[:cut], 200), out)
+	open, closing := -1, -1
+	for i, l := range lines {
+		if l == "_fleet_installer() {" {
+			open = i
 		}
+		if l == "}" {
+			closing = i
+		}
+	}
+	if open < 0 || closing < open {
+		t.Fatal("the whole body must be inside one function, _fleet_installer")
+	}
+
+	// The shell runs each complete command as it reads it, so a copy cut off
+	// anywhere either stops at an unfinished function or runs only the plain
+	// lines before it. The one thing that could still run is a cut in the first
+	// word of a line, which the shell takes for a whole command. So: no prefix of
+	// the first word of any top-level line may be the name of a real program
+	// (that is how a script that starts with "make_dir() {" ran make).
+	word := regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)(\s|\(|$)`)
+	var topLevel []int
+	for i := range lines {
+		if i <= open || i >= closing {
+			topLevel = append(topLevel, i)
+		}
+	}
+	nwords := 0
+	for _, i := range topLevel {
+		m := word.FindStringSubmatch(lines[i])
+		if m == nil {
+			continue // a comment, a blank line, or an assignment (NAME=...)
+		}
+		for n := 1; n <= len(m[1]); n++ {
+			prefix := m[1][:n]
+			nwords++
+			if n == len(m[1]) && (prefix == "set" || prefix == "umask") {
+				continue // shell built-ins: the shell never looks them up as programs
+			}
+			if path, err := exec.LookPath(prefix); err == nil {
+				t.Errorf("a download cut inside the first word of line %d (%q) would run %s", i+1, lines[i], path)
+			}
+		}
+	}
+	if nwords < 10 {
+		t.Fatalf("expected more first words among the top-level lines, found %d", nwords)
+	}
+
+	// With nothing to run, cut the script at every byte: no copy may leave
+	// anything behind.
+	trip := filepath.Join(s.root, "empty-path")
+	if err := os.MkdirAll(trip, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(dedupe(s.env()), "PATH="+trip) // no program can be found at all
+	run := func(shell string, cut int) string {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, shell, "-s", "--", "hub")
+		cmd.Env = env
+		cmd.Stdin = bytes.NewReader(scriptSrc[:cut])
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		cmd.WaitDelay = 5 * time.Second
+		_ = cmd.Run()
+		if exists(s.libexec) || exists(s.units) || exists(s.hubData) {
+			return "installed something\n" + out.String()
+		}
+		return ""
+	}
+
+	// the byte offsets that start a top-level line, and everything inside one
+	offsets := make([]int, len(lines)+1)
+	for i, l := range lines {
+		offsets[i+1] = offsets[i] + len(l) + 1
+	}
+	inTopLine := map[int]bool{}
+	for _, i := range topLevel {
+		for b := offsets[i]; b < offsets[i+1] && b < len(scriptSrc); b++ {
+			inTopLine[b] = true
+		}
+	}
+	for _, shell := range []string{"sh", "bash"} {
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			t.Logf("no %s here; skipped", shell)
+			continue
+		}
+		step := 1
+		if shell != "sh" {
+			step = 9 // every byte under sh; the other shell reads the same text, so sample it
+		}
+		var cuts []int
+		// (the last byte is only the final newline: without it the script is whole)
+		for cut := 1; cut < len(scriptSrc)-1; cut++ {
+			if step == 1 || inTopLine[cut] || cut%step == 0 {
+				cuts = append(cuts, cut)
+			}
+		}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var bad []string
+		next := make(chan int)
+		for w := 0; w < 8; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for cut := range next {
+					if msg := run(path, cut); msg != "" {
+						mu.Lock()
+						bad = append(bad, fmt.Sprintf("under %s, a script cut at byte %d (of %d) did something: %s...%s", shell, cut, len(scriptSrc), msg, tail(scriptSrc[:cut], 120)))
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		for _, cut := range cuts {
+			next <- cut
+		}
+		close(next)
+		wg.Wait()
+		if len(bad) > 0 {
+			sort.Strings(bad)
+			if len(bad) > 3 {
+				bad = bad[:3]
+			}
+			t.Fatalf("%s", strings.Join(bad, "\n"))
+		}
+		t.Logf("%s: %d cuts, none did anything", shell, len(cuts))
 	}
 	// the whole thing does install
 	s.setEnv("FLEET_SYSTEMD=no")
@@ -1246,7 +1392,7 @@ func TestReleaseBuildFeedsTheInstaller(t *testing.T) {
 		}
 	}
 	// the installers are stamped, once, with the same version as the programs
-	for f, want := range map[string]string{"install.sh": "VERSION='v7.7.7'", "install.ps1": "$script:StampedVersion = 'v7.7.7'"} {
+	for f, want := range map[string]string{"install.sh": "VERSION='v7.7.7'", "install.ps1": "$script:FleetStampedVersion = 'v7.7.7'"} {
 		body := readFile(t, filepath.Join(out, f))
 		if strings.Contains(body, "@@VERSION@@") || strings.Count(body, want) != 1 {
 			t.Errorf("%s is not stamped exactly once with %s", f, want)

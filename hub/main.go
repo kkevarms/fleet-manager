@@ -264,6 +264,10 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	base, err := installBase(os.Getenv("FLEET_INSTALL_BASE"))
+	if err != nil {
+		return err
+	}
 	cert, fp, err := loadOrCreateTLS(dir, []string{host})
 	if err != nil {
 		return err
@@ -272,20 +276,22 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	code, err := ensureSetupCode(st)
-	if err != nil {
-		return err
-	}
 	hb, err := newHub(st, advertise, fp)
 	if err != nil {
 		return err
 	}
-	if hb.installBase, err = installBase(os.Getenv("FLEET_INSTALL_BASE")); err != nil {
-		return err
-	}
+	hb.installBase = base
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
+		return err
+	}
+	// The setup code is made last: it is only shown on the start that makes it, so
+	// a start that fails before this point (a bad setting, a port already in use)
+	// must not use it up.
+	code, err := ensureSetupCode(st)
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	srv := &http.Server{

@@ -21,13 +21,15 @@ die() {
 version=${1:-}
 out=${2:-}
 [ -n "$version" ] && [ -n "$out" ] || die "usage: build-release.sh vX.Y.Z OUTDIR"
-case $version in
-  v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "the version must look like v0.2.0, got '$version'" ;;
-esac
+# The same rule as both installers and the programs' own check: vN.N.N, with an
+# optional -suffix (v0.2.0, v1.0.0-rc.1). Anything else would build a release
+# whose installer then refuses to install it.
 case $version in
   *[!A-Za-z0-9.-]*) die "the version may only use letters, digits, dots and dashes, got '$version'" ;;
 esac
+[ ${#version} -le 40 ] || die "the version must look like v0.2.0, got '$version'"
+printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+  die "the version must look like v0.2.0, got '$version'"
 targets=${TARGETS:-"linux/amd64 linux/arm64 windows/amd64"}
 
 here=$(cd "$(dirname "$0")" && pwd)

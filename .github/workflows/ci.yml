@@ -11,6 +11,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,5 +30,20 @@ jobs:
         run: node --check hub/web/app.js
       - name: Installer script lint
         run: |
-          sudo apt-get install -y --no-install-recommends shellcheck
+          command -v shellcheck >/dev/null || sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck -s sh install/install.sh install/build-release.sh
+
+  # The installer's hub part makes a user and runs the hub as that user. As the
+  # normal runner user those checks are skipped; this job runs them for real.
+  installer-as-root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Installer tests as root, with a real hub user
+        run: |
+          sudo env "PATH=$PATH" GOCACHE="$RUNNER_TEMP/go-cache-root" FLEET_INSTALLER_TEST_USERS=1 \
+            go test -count=1 ./install

@@ -44,11 +44,12 @@ param(
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 
-$script:StampedVersion = '@@VERSION@@'
-$script:Releases = 'https://github.com/kkevarms/fleet-manager/releases'
-$script:HubPort = 9500
-$script:TaskName = @{ agent = 'Fleet Manager agent'; hub = 'Fleet Manager hub' }
-$script:Tmp = $null
+$script:FleetStampedVersion = '@@VERSION@@'
+$script:FleetReleases = 'https://github.com/kkevarms/fleet-manager/releases'
+$script:FleetHubPort = 9500
+$script:FleetTaskName = @{ agent = 'Fleet Manager agent'; hub = 'Fleet Manager hub' }
+$script:FleetTmp = $null
+$script:FleetDataWait = 15
 
 # ---- small helpers -----------------------------------------------------------
 
@@ -61,8 +62,8 @@ function Stop-Install([string]$Text) { throw $Text }
 # A path that ends up in a task or a command may contain only these characters.
 function Test-SafePath([string]$Name, [string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\') { Stop-Install "$Name must be a full path such as C:\FleetManager, got '$Path'" }
-    if ($Path -notmatch '^[A-Za-z0-9 ._:()\\-]+$') { Stop-Install "$Name may only use letters, digits, spaces and . _ - ( ) : \, got '$Path'" }
-    if ($Path -match '(^|\\)\.\.?(\\|$)') { Stop-Install "$Name must not contain . or .. parts, got '$Path'" }
+    if ($Path -notmatch '\A[A-Za-z0-9 ._:()\\-]+\z') { Stop-Install "$Name may only use letters, digits, spaces and . _ - ( ) : \, got '$Path'" }
+    if ($Path -match '(\A|\\)\.\.?(\\|\z)') { Stop-Install "$Name must not contain . or .. parts, got '$Path'" }
 }
 
 function Get-Setting([string]$Name, [string]$Default) {
@@ -87,7 +88,7 @@ function Get-Settings {
 
 function Test-Tag([string]$Tag) {
     if ($Tag -eq 'latest') { return }
-    if ($Tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+    if ($Tag.Length -gt 40 -or $Tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') {
         Stop-Install "-Version wants a release name such as v0.2.0, got '$Tag'"
     }
 }
@@ -95,7 +96,7 @@ function Test-Tag([string]$Tag) {
 function Test-JoinCode([string]$Code) {
     if ([string]::IsNullOrEmpty($Code)) { return }
     if ($Code -notmatch '^FM1\.') { Stop-Install "that is not a join code (they start with FM1.). Make one with the dashboard's Add a rig button." }
-    if ($Code -notmatch '^[A-Za-z0-9._-]+$') { Stop-Install "the join code has characters a join code never has; copy it again from the dashboard" }
+    if ($Code -notmatch '\A[A-Za-z0-9._-]+\z') { Stop-Install "the join code has characters a join code never has; copy it again from the dashboard" }
 }
 
 # Where to download from: the release this script came from, unless told otherwise.
@@ -104,12 +105,12 @@ function Get-BaseUrl([string]$Tag) {
     if ($base -ne '') {
         $base = $base.TrimEnd('/')
     } elseif ($Tag -eq 'latest') {
-        $base = "$script:Releases/latest/download"
+        $base = "$script:FleetReleases/latest/download"
     } else {
-        $base = "$script:Releases/download/$Tag"
+        $base = "$script:FleetReleases/download/$Tag"
     }
     if ($base -notmatch '^(https|file)://') { Stop-Install "the download address must start with https:// (or file:// for a local folder), got '$base'" }
-    if ($base -notmatch '^[A-Za-z0-9._~:/%+@-]+$') { Stop-Install "the download address has characters that are not allowed: '$base'" }
+    if ($base -notmatch '\A[A-Za-z0-9._~:/%+@-]+\z') { Stop-Install "the download address has characters that are not allowed: '$base'" }
     return $base
 }
 
@@ -174,7 +175,9 @@ function Stop-FleetTask([string]$Name, [string]$Exe) {
         Stop-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
     }
     # a copy started by hand would keep the file locked
-    Get-Process | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+    $running = @(Get-Process | Where-Object { $_.Path -eq $Exe })
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
 
 function Unregister-FleetTask([string]$Name) {
@@ -185,7 +188,7 @@ function Unregister-FleetTask([string]$Name) {
 
 function Set-HubFirewall([string]$Exe) {
     Remove-NetFirewallRule -DisplayName 'Fleet Manager hub' -ErrorAction SilentlyContinue
-    New-NetFirewallRule -DisplayName 'Fleet Manager hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $script:HubPort `
+    New-NetFirewallRule -DisplayName 'Fleet Manager hub' -Direction Inbound -Action Allow -Protocol TCP -LocalPort $script:FleetHubPort `
         -Program $Exe -Profile Private | Out-Null
 }
 
@@ -205,7 +208,7 @@ function Get-File([string]$Url, [string]$Out) {
     try {
         $wc.DownloadFile($Url, $Out)
     } catch {
-        Stop-Install "could not download $Url`n$($_.Exception.Message)`nCheck this computer's internet connection, and that the release exists: $script:Releases"
+        Stop-Install "could not download $Url`n$($_.Exception.Message)`nCheck this computer's internet connection, and that the release exists: $script:FleetReleases"
     } finally {
         $wc.Dispose()
     }
@@ -214,7 +217,7 @@ function Get-File([string]$Url, [string]$Out) {
 # Get-Verified NAME DEST downloads one release file and refuses to go on unless
 # it matches the release's SHA256SUMS.
 function Get-Verified([string]$Base, [string]$Name, [string]$Dest) {
-    $sums = Join-Path $script:Tmp 'SHA256SUMS'
+    $sums = Join-Path $script:FleetTmp 'SHA256SUMS'
     if (-not (Test-Path -LiteralPath $sums)) { Get-File "$Base/SHA256SUMS" $sums }
     $found = @()
     foreach ($line in [IO.File]::ReadAllLines($sums)) {
@@ -245,7 +248,7 @@ function Invoke-Program([string]$Exe, [string[]]$Arguments) {
 # Get-Program NAME: download, check and test-run one program into the temp folder.
 function Get-Program([string]$Base, [string]$Arch, [string]$Name) {
     $asset = "$Name-windows-$Arch.exe"
-    $file = Join-Path $script:Tmp "$Name.exe"
+    $file = Join-Path $script:FleetTmp "$Name.exe"
     Get-Verified $Base $asset $file
     $r = Invoke-Program $file @('version')
     if ($r.Code -ne 0) { Stop-Install "the downloaded $Name does not run on this computer: $($r.Text)" }
@@ -282,7 +285,32 @@ function Copy-Program([string]$From, [string]$To) {
     Stop-Install "could not replace $To; is it still running? Stop it and try again."
 }
 
+# Remove-Program deletes a program that may have only just been stopped.
+function Remove-Program([string]$Exe) {
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            Remove-Item -LiteralPath $Exe -Force
+            return
+        } catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    Stop-Install "could not delete $Exe; is it still running? Stop it and try again."
+}
+
 # ---- install ----------------------------------------------------------------------
+
+# The service finds its data folder through a machine-wide setting made just
+# before it starts. If it did not get it, it works in another folder, and what
+# this installer set up (the pairing, the setup code) would be invisible to it.
+# Say so, rather than leave a mystery.
+function Confirm-DataFolder([string]$Marker, [string]$Name) {
+    for ($i = 0; $i -lt $script:FleetDataWait -and -not (Test-Path -LiteralPath $Marker); $i++) { Start-Sleep -Seconds 1 }
+    if (Test-Path -LiteralPath $Marker) { return }
+    Say ''
+    Write-Host "Warning: $Name is running, but it has not used its data folder ($(Split-Path -Parent $Marker)) yet." -ForegroundColor Yellow
+    Write-Host 'Windows may not have passed the folder setting on to it yet. Restart this computer once, then check the dashboard.' -ForegroundColor Yellow
+}
 
 function Wait-FleetTask([string]$Name, [string]$Exe) {
     for ($i = 0; $i -lt 10; $i++) {
@@ -294,8 +322,8 @@ function Wait-FleetTask([string]$Name, [string]$Exe) {
     }
     # Say why: run it in front of the person for a few seconds and show what it printed.
     Say "$Name did not stay running. Running it by hand to see why:"
-    $out = Join-Path $script:Tmp 'why.out'
-    $err = Join-Path $script:Tmp 'why.err'
+    $out = Join-Path $script:FleetTmp 'why.out'
+    $err = Join-Path $script:FleetTmp 'why.err'
     $p = Start-Process -FilePath $Exe -ArgumentList 'run' -PassThru -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err
     if (-not $p.WaitForExit(4000)) { $p.Kill() }
     foreach ($f in @($out, $err)) {
@@ -313,18 +341,18 @@ function Install-FleetProgram([string]$What, [string]$JoinCode, [string]$Tag, [b
     }
     $arch = Get-Arch
     $base = Get-BaseUrl $Tag
-    $script:Tmp = Join-Path ([IO.Path]::GetTempPath()) ('fleet-install-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $script:Tmp | Out-Null
+    $script:FleetTmp = Join-Path ([IO.Path]::GetTempPath()) ('fleet-install-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $script:FleetTmp | Out-Null
     try {
         if ($What -eq 'agent') { Install-Agent $cfg $base $arch $JoinCode $WantService } else { Install-Hub $cfg $base $arch $WantService }
     } finally {
-        Remove-Item -LiteralPath $script:Tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:FleetTmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
 function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [bool]$WantService) {
     $exe = Join-Path $cfg.InstallDir 'fleet-agent.exe'
-    $task = $script:TaskName.agent
+    $task = $script:FleetTaskName.agent
     $old = Get-InstalledVersion $exe
     $new = Get-Program $Base $Arch 'fleet-agent'
     $changed = $true
@@ -343,23 +371,27 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
 
     $paired = 'no'
     $joinFailed = $false
+    $wasPaired = Test-Path -LiteralPath (Join-Path $cfg.AgentData 'hub.json')
     if ($JoinCode) {
-        if (Test-Path -LiteralPath (Join-Path $cfg.AgentData 'hub.json')) {
-            $paired = 'already'
-            Say ''
-            Say 'This rig is already paired with a hub, so it was left as it is.'
-            Say "To pair it with another hub: run `"$exe`" leave, then run this again."
-        } else {
-            Say ''
-            Say 'Pairing with your hub...'
-            $r = Invoke-Program $exe @('join', $JoinCode)
-            if ($r.Code -eq 0) {
-                $paired = 'yes'
-                $r.Text -split "`r?`n" | ForEach-Object { Say "  $_" }
-            } else {
-                $joinFailed = $true
-                $r.Text -split "`r?`n" | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        Say ''
+        Say 'Pairing with your hub...'
+        # A rig that is already paired joins again too: that is how a rig the hub
+        # forgot gets back in. The running agent notices the new pairing by itself.
+        $r = Invoke-Program $exe @('join', $JoinCode)
+        if ($r.Code -eq 0) {
+            $paired = 'yes'
+            $r.Text -split "`r?`n" | Where-Object { $_ -notmatch '^If the agent is not running yet' } | ForEach-Object { Say "  $_" }
+            if ($wasPaired) {
+                Say '  This rig was paired before. The new pairing replaces the old one. If the old hub still'
+                Say '  lists this rig, remove it there.'
             }
+        } elseif ($wasPaired) {
+            $paired = 'already'
+            $r.Text -split "`r?`n" | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+            Write-Host '  That code did not work, so this rig keeps the pairing it already had.' -ForegroundColor Red
+        } else {
+            $joinFailed = $true
+            $r.Text -split "`r?`n" | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
         }
     }
 
@@ -372,6 +404,7 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
         }
         if ($changed -or -not $wasRunning) { Start-FleetTask $task }
         Wait-FleetTask $task $exe
+        Confirm-DataFolder (Join-Path $cfg.AgentData 'agent.token') 'the agent'
         Say ''
         Say 'The agent is running and starts again whenever this computer does.'
         Say 'Windows Defender often deletes miners it finds. If a miner disappears, exclude this folder in Windows Security (Virus & threat protection, Manage settings, Exclusions):'
@@ -390,7 +423,9 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
         Write-Host "(or run this installer again with a new code from the dashboard's Add a rig button)." -ForegroundColor Red
         throw 'the rig is not paired'
     } elseif ($paired -eq 'already') {
-        Say 'Next: use the dashboard as usual.'
+        Say 'If the hub has forgotten this rig, press Add a rig on the dashboard and run the new command here.'
+    } elseif ($wasPaired) {
+        Say 'This rig is paired with a hub already; use the dashboard as usual.'
     } else {
         Say "Next: on the dashboard press Add a rig and paste the command it shows, or run:  & `"$exe`" join <code>"
     }
@@ -398,7 +433,7 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
 
 function Install-Hub($cfg, [string]$Base, [string]$Arch, [bool]$WantService) {
     $exe = Join-Path $cfg.InstallDir 'fleet-hub.exe'
-    $task = $script:TaskName.hub
+    $task = $script:FleetTaskName.hub
     $old = Get-InstalledVersion $exe
     $new = Get-Program $Base $Arch 'fleet-hub'
     $changed = $true
@@ -420,17 +455,18 @@ function Install-Hub($cfg, [string]$Base, [string]$Arch, [bool]$WantService) {
         Set-HubFirewall $exe
         if ($changed -or -not $wasRunning) { Start-FleetTask $task }
         Wait-FleetTask $task $exe
-        $hubJson = Join-Path $cfg.HubData 'hub.json'
-        for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $hubJson); $i++) { Start-Sleep -Seconds 1 }
+        Confirm-DataFolder (Join-Path $cfg.HubData 'hub.json') 'the hub'
     }
 
     $url = ''
     $r = Invoke-Program $exe @('url')
     if ($r.Code -eq 0) { $url = $r.Text }
     $code = ''
+    $codeText = ''
     $haveData = Test-Path -LiteralPath (Join-Path $cfg.HubData 'hub.json')
     if ($haveData) {
         $r = Invoke-Program $exe @('setup-code')
+        $codeText = $r.Text
         if ($r.Code -eq 0 -and $r.Text -match '(?m)^\s*Setup code:\s*(\S+)') { $code = $Matches[1] }
     }
 
@@ -441,15 +477,20 @@ function Install-Hub($cfg, [string]$Base, [string]$Arch, [bool]$WantService) {
         Say "Installed. Start the hub with:  & `"$exe`" run   (you chose -NoService, so nothing starts it for you)"
     }
     Say ''
-    if (-not $url) { $url = "https://<this computer>:$script:HubPort" }
+    if (-not $url) { $url = "https://<this computer>:$script:FleetHubPort" }
     Say "  1. Open   $url"
-    Say '     Your browser warns once, because the hub made its own security certificate. That is expected.'
+    Say '     Your browser warns once, because the hub made its own security certificate. That is expected:'
+    Say '     choose Advanced, then Proceed (the wording differs a little between browsers).'
     if ($code) {
         Say "  2. Enter the setup code   $code   and choose a password."
     } elseif (-not $haveData) {
         Say '  2. The hub prints a setup code the first time it starts. Enter it and choose a password.'
-    } else {
+    } elseif ($codeText -match 'already has a password') {
         Say "  2. Sign in with your password. (Forgot it? Run: & `"$exe`" reset-password)"
+    } else {
+        Say "  2. Get the setup code with:  & `"$exe`" setup-code   then enter it and choose a password."
+        $first = ($codeText -split "`r?`n" | Select-Object -First 1)
+        if ($first) { Say "     (The installer could not get it itself: $first)" }
     }
     Say '  3. Press Add a rig, and paste the command it shows on each rig.'
     if ($WantService -and (Test-PublicNetwork)) {
@@ -484,11 +525,11 @@ function Uninstall-Fleet([string]$What, [bool]$DoPurge) {
     $cfg = Get-Settings
     if (-not (Test-Admin)) { Stop-Install 'this needs administrator rights. Open PowerShell as Administrator and run it again.' }
     $exe = Join-Path $cfg.InstallDir "fleet-$What.exe"
-    $task = $script:TaskName[$What]
+    $task = $script:FleetTaskName[$What]
     Stop-FleetTask $task $exe
     Unregister-FleetTask $task
     if ($What -eq 'hub') { Remove-HubFirewall }
-    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
+    if (Test-Path -LiteralPath $exe) { Remove-Program $exe }
     if ((Test-Path -LiteralPath $cfg.InstallDir) -and -not (Get-ChildItem -LiteralPath $cfg.InstallDir -Force)) {
         Remove-Item -LiteralPath $cfg.InstallDir -Force
     }
@@ -530,11 +571,15 @@ function Show-Usage {
 # Invoke-Action does what was asked and throws if it cannot.
 function Invoke-Action {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $tag = $script:StampedVersion
+    $tag = $script:FleetStampedVersion
     if ($tag.StartsWith('@@')) { $tag = 'latest' }
     if ($Version) { $tag = $Version }
     $code = $Join
     if (-not $code -and $Action -eq 'agent') { $code = Get-Setting 'FLEET_JOIN_CODE' '' }
+    if (($Action -in 'hub', 'agent') -and $Target) {
+        if ($Target -like 'FM1.*') { Stop-Install "unexpected '$Target'. Did you mean:  agent -Join $Target" }
+        Stop-Install "unexpected '$Target'. Run: install.ps1 help"
+    }
     switch ($Action) {
         'hub' {
             if ($Join) { Stop-Install '-Join is for the agent (a rig), not the hub' }
@@ -543,9 +588,9 @@ function Invoke-Action {
         'agent' { Install-FleetProgram 'agent' $code $tag (-not $NoService) }
         'uninstall' { Uninstall-Fleet $Target ([bool]$Purge) }
         'version' {
-            if ($script:StampedVersion.StartsWith('@@')) { Say 'install.ps1 (not from a release)' } else { Say "install.ps1 $script:StampedVersion" }
+            if ($script:FleetStampedVersion.StartsWith('@@')) { Say 'install.ps1 (not from a release)' } else { Say "install.ps1 $script:FleetStampedVersion" }
         }
-        { $_ -in 'help', '-h', '--help', '/?' } { Show-Usage }
+        { $_ -in 'help', '--help', '/?' } { Show-Usage }
         default { Stop-Install "unknown command '$Action'. Run: install.ps1 help" }
     }
 }

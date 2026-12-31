@@ -27,7 +27,7 @@
   <form id="setupForm" autocomplete="off">
     <label for="setupCode">1. Setup code</label>
     <input id="setupCode" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
-    <p class="hint">The hub printed this when it started. If you missed it, run <code>fleet-hub setup-code</code> on this computer to make a new one.</p>
+    <p class="hint">The hub printed this when it started. If you missed it, run <code>fleet-hub setup-code</code> on this computer to make a new one (with <code>sudo</code> if the installer set the hub up).</p>
     <label for="setupPassword">2. Choose a password</label>
     <input id="setupPassword" type="password" autocomplete="new-password" minlength="12" required>
     <p class="hint">At least 12 characters. A few random words works well.</p>
@@ -107,9 +107,9 @@
       <div class="seg" role="group" aria-label="What is on the rig">
         <button type="button" id="addLinux" aria-pressed="true">Linux</button>
         <button type="button" id="addWindows" aria-pressed="false">Windows</button>
-        <button type="button" id="addManual" aria-pressed="false">Agent already installed</button>
       </div>
-      <p class="hint" id="addHow"></p>
+      <label class="check" for="addInstalled"><input type="checkbox" id="addInstalled"> The agent is already installed on this computer</label>
+      <p class="hint" id="addHow" aria-live="polite"></p>
       <div class="copybox">
         <input id="addCommand" readonly aria-label="Join command" class="mono">
         <button id="addCopy" type="button">Copy</button>

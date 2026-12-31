@@ -27,8 +27,10 @@ func defaultInstallBase() string {
 	return releasesURL + "/latest/download"
 }
 
-// installBase picks the address the installers are downloaded from:
-// FLEET_INSTALL_BASE (a mirror or fork) when set, else this version's release.
+// installBase picks the address the rig installers are downloaded from:
+// FLEET_INSTALL_BASE when set, else this version's release. Only the installer
+// script itself comes from there. The programs the script then downloads come
+// from the project's GitHub release, unless FLEET_BASE_URL is set on the rig.
 func installBase(override string) (string, error) {
 	if override == "" {
 		return defaultInstallBase(), nil
@@ -40,11 +42,14 @@ func installBase(override string) (string, error) {
 	return base, nil
 }
 
-// joinCommands are the lines to paste on a rig for a join code: Linux,
-// Windows, and the one for a rig that already has the agent.
-func joinCommands(base, code string) (linux, windows, manual string) {
+// joinCommands are the lines to paste on a rig for a join code: the installer
+// for Linux and for Windows, and for a rig that already has the agent, the
+// command that only pairs it. Those use full paths, because the installers
+// change no PATH and sudo on some systems does not search /usr/local/bin.
+func joinCommands(base, code string) (linux, windows, pairLinux, pairWindows string) {
 	linux = fmt.Sprintf("curl --proto '=https' --tlsv1.2 -fsSL %s/install.sh | sudo sh -s -- agent --join %s", base, code)
 	windows = fmt.Sprintf("[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('%s/install.ps1'))) agent -Join %s", base, code)
-	manual = "fleet-agent join " + code
+	pairLinux = "sudo /usr/local/bin/fleet-agent join " + code
+	pairWindows = `& "C:\Program Files\FleetManager\fleet-agent.exe" join ` + code
 	return
 }

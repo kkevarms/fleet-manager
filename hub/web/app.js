@@ -387,24 +387,36 @@ async function confirmRemove(r, title, text) {
 
 // Add a rig
 let addCommands = {};
+let addOS = "linux";
 const addHow = {
   linux: "Open a terminal on the rig and paste this. It asks for your password once (sudo), installs the agent, and starts it.",
   windows: "Open PowerShell as Administrator on the rig (right-click it, Run as administrator) and paste this.",
-  manual: "For a rig where the agent is already installed. Run this in a terminal on the rig (with sudo on Linux, as Administrator on Windows).",
 };
-function showAddCommand(which) {
-  for (const k of ["Linux", "Windows", "Manual"]) $("add" + k).setAttribute("aria-pressed", String(k.toLowerCase() === which));
-  $("addHow").textContent = addHow[which];
-  $("addCommand").value = addCommands[which] || "";
+const addHowInstalled = {
+  linux: "Open a terminal on the rig and paste this. It only pairs the agent that is already there with this hub.",
+  windows: "Open PowerShell as Administrator on the rig and paste this. It only pairs the agent that is already there with this hub.",
+};
+function showAddCommand() {
+  const installed = $("addInstalled").checked;
+  $("addLinux").setAttribute("aria-pressed", String(addOS === "linux"));
+  $("addWindows").setAttribute("aria-pressed", String(addOS === "windows"));
+  $("addHow").textContent = (installed ? addHowInstalled : addHow)[addOS];
+  const set = installed ? addCommands.pair : addCommands;
+  $("addCommand").value = (set && set[addOS]) || "";
 }
-for (const k of ["linux", "windows", "manual"]) {
-  $("add" + k[0].toUpperCase() + k.slice(1)).addEventListener("click", () => { showAddCommand(k); $("addCommand").select(); });
+for (const k of ["linux", "windows"]) {
+  $("add" + k[0].toUpperCase() + k.slice(1)).addEventListener("click", () => { addOS = k; showAddCommand(); });
 }
+$("addInstalled").addEventListener("change", showAddCommand);
+// Enter in the box would close the dialog, and the command could not be shown again.
+$("addCommand").addEventListener("keydown", (ev) => { if (ev.key === "Enter") ev.preventDefault(); });
 $("addRig").addEventListener("click", () => {
   $("addStep1").classList.remove("hidden");
   $("addStep2").classList.add("hidden");
   $("addError").textContent = "";
   addCommands = {};
+  addOS = "linux";
+  $("addInstalled").checked = false;
   $("addCommand").value = "";
   $("dlgAdd").showModal();
 });
@@ -413,8 +425,8 @@ $("addMake").addEventListener("click", (ev) => busy(ev.currentTarget, async () =
   $("addError").textContent = "";
   try {
     const r = await api("POST", "/api/enrollments", { uses: Number($("addUses").value), minutes: 60 });
-    addCommands = { linux: r.command, windows: r.command_windows, manual: r.command_manual };
-    showAddCommand("linux");
+    addCommands = { linux: r.command, windows: r.command_windows, pair: { linux: r.command_pair, windows: r.command_pair_windows } };
+    showAddCommand();
     $("addExpiry").textContent = "This code works for one hour, for up to " + r.uses + (r.uses === 1 ? " rig." : " rigs.");
     $("addStep1").classList.add("hidden");
     $("addStep2").classList.remove("hidden");

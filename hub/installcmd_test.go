@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestInstallBaseOverrideIsChecked(t *testing.T) {
 }
 
 func TestJoinCommands(t *testing.T) {
-	linux, windows, manual := joinCommands("https://example.com/r", "FM1.abc-DEF_123")
+	linux, windows, pairLinux, pairWindows := joinCommands("https://example.com/r", "FM1.abc-DEF_123")
 	for name, c := range map[string]string{"linux": linux, "windows": windows} {
 		if !strings.Contains(c, "https://example.com/r/install.") {
 			t.Errorf("%s command does not fetch the installer: %s", name, c)
@@ -83,8 +84,13 @@ func TestJoinCommands(t *testing.T) {
 	if !strings.Contains(windows, "Tls12") || !strings.Contains(windows, "agent -Join FM1.") {
 		t.Errorf("windows command: %s", windows)
 	}
-	if manual != "fleet-agent join FM1.abc-DEF_123" {
-		t.Errorf("manual command: %s", manual)
+	// for a rig that has the agent already: the full path, because the
+	// installers change no PATH and some systems' sudo skips /usr/local/bin
+	if pairLinux != "sudo /usr/local/bin/fleet-agent join FM1.abc-DEF_123" {
+		t.Errorf("linux pairing command: %s", pairLinux)
+	}
+	if pairWindows != `& "C:\Program Files\FleetManager\fleet-agent.exe" join FM1.abc-DEF_123` {
+		t.Errorf("windows pairing command: %s", pairWindows)
 	}
 }
 
@@ -100,7 +106,7 @@ func TestJoinCodeResponseHasEveryCommand(t *testing.T) {
 	if !strings.HasPrefix(code, "FM1.") {
 		t.Fatalf("no join code in %v", got)
 	}
-	for _, k := range []string{"command", "command_windows", "command_manual"} {
+	for _, k := range []string{"command", "command_windows", "command_pair", "command_pair_windows"} {
 		c, _ := got[k].(string)
 		if !strings.Contains(c, code) {
 			t.Errorf("%s does not carry the join code: %q", k, c)
@@ -128,5 +134,46 @@ func TestVersionAndURLCommands(t *testing.T) {
 	}
 	if err := run([]string{"version", "extra"}, &out); err == nil {
 		t.Fatal("version took an argument")
+	}
+}
+
+// A start that fails before the hub is listening must not use up the setup
+// code: it is only shown on the start that makes it, so the next start would
+// have none to show.
+func TestFailedStartDoesNotUseUpTheSetupCode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FLEET_HUB_DATA", dir)
+	t.Setenv("FLEET_HUB_ADDR", "127.0.0.1:0")
+	setupCodeMade := func() bool {
+		st, err := openStore(dir + "/hub.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		made := false
+		st.view(func(s *state) { made = s.SetupCode != nil })
+		return made
+	}
+
+	t.Setenv("FLEET_INSTALL_BASE", "http://not-https.example.com/x")
+	var out strings.Builder
+	if err := run([]string{"run"}, &out); err == nil || !strings.Contains(err.Error(), "FLEET_INSTALL_BASE") {
+		t.Fatalf("a bad install address should stop the start: %v", err)
+	}
+	if setupCodeMade() {
+		t.Error("a start that failed on a bad setting used up the setup code")
+	}
+
+	t.Setenv("FLEET_INSTALL_BASE", "")
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	t.Setenv("FLEET_HUB_ADDR", busy.Addr().String())
+	if err := run([]string{"run"}, &out); err == nil {
+		t.Fatal("starting on a port that is in use should fail")
+	}
+	if setupCodeMade() {
+		t.Error("a start that failed because the port was in use used up the setup code")
 	}
 }

@@ -35,6 +35,7 @@ case $cmd in
   enable) echo "$unit" >>"$FAKE_STATE/enabled" ;;
   disable) if [ "$now" = yes ]; then stop_unit; fi; rm -f "$FAKE_STATE/enabled" ;;
   is-active) alive ;;
+  show) if alive; then cat "$pidfile"; else echo 0; fi ;; # show -p MainPID --value UNIT
   stop) stop_unit ;;
   start | restart)
     stop_unit
@@ -65,4 +66,18 @@ if [ -n "$user" ] && [ "${FAKE_REAL_USERS:-}" = 1 ] && [ "$(id -u)" = 0 ]; then
   exec setpriv --reuid="$(id -u "$user")" --regid="$(id -g "$user")" --init-groups "$@"
 fi
 exec "$@"
+`
+
+// fakeJournalctl prints what the fake systemctl's unit wrote, as the real one
+// prints a unit's log: journalctl -u NAME -n 15 --no-pager.
+const fakeJournalctl = `#!/bin/sh
+u=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    -u) u=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+cat "$FAKE_STATE/$u.service.log" 2>/dev/null
+exit 0
 `

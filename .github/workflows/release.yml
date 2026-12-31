@@ -1,6 +1,10 @@
 name: Release
 
 # Push a tag such as v0.2.0 to publish a release: git tag v0.2.0 && git push origin v0.2.0
+# A tag with a dash (v0.3.0-rc.1) is published as a pre-release, which GitHub
+# never offers as the "latest" release, so the install lines keep using the
+# last proper one. install/build-release.sh refuses a tag that is not
+# vN.N.N or vN.N.N-suffix, so the glob below can be loose.
 
 on:
   push:
@@ -12,6 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -32,6 +37,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -43,8 +49,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          extra=()
+          case "$GITHUB_REF_NAME" in
+            *-*) extra=(--prerelease --latest=false) ;;
+          esac
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --generate-notes \
-            --verify-tag
+            --verify-tag \
+            "${extra[@]}"

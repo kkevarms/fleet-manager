@@ -21,10 +21,17 @@
 # FLEET_CONF_DIR, FLEET_AGENT_DATA, FLEET_HUB_DATA, FLEET_HUB_USER,
 # FLEET_SYSTEMD (yes or no, instead of detecting), FLEET_NO_ROOT_CHECK.
 #
-# Everything is inside functions and the last line starts it, so a download
-# that was cut short cannot run half a script.
+# Everything is inside one function and the last line starts it, so a download
+# that was cut short cannot run half a script: a piece of the file is either
+# not finished (the shell refuses it) or only sets a few plain variables.
 
 set -eu
+
+# Whatever the caller's umask is, the folders and files made here get the usual
+# modes. (Under a strict umask the hub's own user could not read its program.)
+umask 022
+# sudo's PATH normally has these; a plain root shell on some systems does not.
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 VERSION='@@VERSION@@'
 RELEASES='https://github.com/kkevarms/fleet-manager/releases'
@@ -39,11 +46,17 @@ HUB_USER=${FLEET_HUB_USER:-fleet-hub}
 HUB_PORT=9500
 
 TMP=''
+STAGED=''
+UPGRADED_FROM=''
 BASE=''
 PROTO=''
 ASSET_OS=linux
 ASSET_ARCH=''
 USE_SYSTEMD=no
+
+# The name starts with an underscore because a download cut inside it must not
+# spell a real command.
+_fleet_installer() {
 
 usage() {
   cat <<'EOF'
@@ -60,8 +73,13 @@ Options for hub and agent:
   --version TAG    install that release (for example v0.2.0). Default: the
                    release this installer came from, or the newest one.
   --no-service     install the program only; do not set up starting on boot.
+                   (The hub also gets its own user, its data folder and the
+                   fleet-hub command, since those start nothing.)
 
-Uninstalling keeps your data (settings, miners, logs) unless you add --purge.
+Uninstalling keeps your data and settings (miners, logs, pairing, the hub's user)
+unless you add --purge. To uninstall without the file, pipe it in the way you
+installed:
+  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/kkevarms/fleet-manager/releases/latest/download/install.sh | sudo sh -s -- uninstall agent
 
 Run it with sudo. Running it again updates in place.
 EOF
@@ -76,6 +94,9 @@ die() {
 have() { command -v "$1" >/dev/null 2>&1; }
 
 cleanup() {
+  if [ -n "$STAGED" ]; then
+    rm -f "$STAGED"
+  fi
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then
     rm -rf "$TMP"
   fi
@@ -93,6 +114,9 @@ check_path() {
   esac
   case $2 in
     */../* | */.. | */./* | */. | //*) die "$1 must not contain . or .. parts, got '$2'" ;;
+  esac
+  case $2 in
+    */) die "$1 must not end with /, got '$2'" ;;
   esac
 }
 
@@ -133,6 +157,9 @@ check_machine() {
   if ! have sha256sum && ! have shasum && ! have openssl; then
     die "needs sha256sum, shasum or openssl to check the download."
   fi
+  for _tool in awk sed tr head cmp mktemp mkdir chmod cp mv rm; do
+    have "$_tool" || die "needs the $_tool program, which every normal Linux has (package coreutils, diffutils or busybox)."
+  done
 }
 
 # Is this computer running systemd? (/run/systemd/system is how programs ask.)
@@ -151,15 +178,16 @@ detect_systemd() {
 
 # ---- downloading -----------------------------------------------------------
 
+# The same rule as the Windows installer, the release script and the programs'
+# own version check: vN.N.N, optionally followed by -suffix (v0.2.0, v1.0.0-rc.1).
 check_tag() {
-  case $1 in
-    latest) return ;;
-    v[0-9]*.[0-9]*.[0-9]*) ;;
-    *) die "--version wants a release name such as v0.2.0, got '$1'" ;;
-  esac
+  [ "$1" = latest ] && return 0
   case $1 in
     *[!A-Za-z0-9.-]*) die "--version wants a release name such as v0.2.0, got '$1'" ;;
   esac
+  [ ${#1} -le 40 ] || die "--version wants a release name such as v0.2.0, got '$1'"
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+    die "--version wants a release name such as v0.2.0, got '$1'"
 }
 
 # set_base decides which folder of files to download from.
@@ -242,24 +270,43 @@ install_file() {
   _dest=$2
   _mode=$3
   _new="$_dest.new.$$"
+  rm -f "$_new" # never write through something that is already sitting at this name
+  STAGED=$_new
   if cp "$_src" "$_new" && chmod "$_mode" "$_new" && { ! is_root || chown 0:0 "$_new"; } && mv -f "$_new" "$_dest"; then
+    STAGED=''
     return 0
   fi
   rm -f "$_new"
+  STAGED=''
   die "could not write $_dest"
 }
 
+# make_dir DIR: create it, and any missing parents, readable by everyone. A
+# folder that already exists is left exactly as it is.
 make_dir() {
-  mkdir -p "$1" || die "could not create $1"
+  [ -d "$1" ] && return 0
+  case $1 in /*/*) make_dir "${1%/*}" ;; esac
+  mkdir "$1" || die "could not create $1"
   chmod 0755 "$1"
 }
 
 # same_file A B: are both there and identical?
 same_file() { [ -f "$1" ] && [ -f "$2" ] && cmp -s "$1" "$2"; }
 
+# only_root_writes FILE: is it a plain file that only root can change, in a
+# folder only root can change? The installer runs the old program to ask its
+# version, and it runs as root, so it must not do that for a file anyone else
+# could have swapped.
+only_root_writes() {
+  find "$1" -prune -type f -user 0 ! -perm -020 ! -perm -002 2>/dev/null | grep -q . &&
+    find "${1%/*}" -prune -type d -user 0 ! -perm -020 ! -perm -002 2>/dev/null | grep -q .
+}
+
 version_of() {
   # prints "fleet-agent v0.2.0" or nothing
-  if [ -x "$1" ]; then "$1" version 2>/dev/null || true; fi
+  [ -x "$1" ] || return 0
+  if is_root && ! only_root_writes "$1"; then return 0; fi
+  "$1" version 2>/dev/null || true
 }
 
 # ---- systemd -------------------------------------------------------------------
@@ -267,6 +314,17 @@ version_of() {
 sc() { systemctl "$@"; }
 
 unit_active() { sc is-active --quiet "$1" 2>/dev/null; }
+
+# running_old UNIT: is the service still running a program file that has since
+# been replaced? (An update that was cut short can leave it so.)
+running_old() {
+  _pid=$(sc show -p MainPID --value "$1" 2>/dev/null) || return 1
+  case $_pid in "" | 0 | *[!0-9]*) return 1 ;; esac
+  case $(readlink "/proc/$_pid/exe" 2>/dev/null) in
+    *" (deleted)") return 0 ;;
+  esac
+  return 1
+}
 
 # write_unit NAME FILE: install the unit if it is new or changed. Sets
 # UNIT_CHANGED=yes when it did.
@@ -302,7 +360,10 @@ start_service() {
     sleep 1
   done
   warn "$_unit did not stay running. Its log says:"
-  if have journalctl; then journalctl -u "${_unit%.service}" -n 15 --no-pager 2>/dev/null >&2 || true; fi
+  if have journalctl; then journalctl -u "${_unit%.service}" -n 15 --no-pager >&2 2>/dev/null || true; fi
+  if [ -n "$UPGRADED_FROM" ]; then
+    warn "If the new version is the problem, go back to the old one by running this installer again with: --version ${UPGRADED_FROM#* }"
+  fi
   die "the service did not start; see the log above"
 }
 
@@ -321,6 +382,9 @@ stop_and_remove_unit() {
 
 write_agent_unit() {
   cat >"$1" <<EOF
+# Written by the Fleet Manager installer, which puts it back the way it is here
+# each time it runs. Put your own settings in $CONF_DIR/agent.env, or use
+# "systemctl edit fleet-agent" for anything else.
 [Unit]
 Description=Fleet Manager agent (mining rig)
 Documentation=https://github.com/kkevarms/fleet-manager
@@ -346,6 +410,9 @@ EOF
 # with no rights, and can write nowhere but its data folder.
 write_hub_unit() {
   cat >"$1" <<EOF
+# Written by the Fleet Manager installer, which puts it back the way it is here
+# each time it runs. Put your own settings in $CONF_DIR/hub.env, or use
+# "systemctl edit fleet-hub" for anything else.
 [Unit]
 Description=Fleet Manager hub (dashboard)
 Documentation=https://github.com/kkevarms/fleet-manager
@@ -373,7 +440,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectHostname=yes
-RestrictAddrFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictRealtime=yes
 RestrictNamespaces=yes
 LockPersonality=yes
@@ -429,6 +496,7 @@ write_hub_wrapper() {
 #!/bin/sh
 # Installed by the Fleet Manager installer.
 set -eu
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 REAL='@LIBEXEC@/fleet-hub'
 case "${1:-}" in
   help | -h | --help | version | --version) exec "$REAL" "$@" ;;
@@ -458,7 +526,13 @@ get_program() {
   _asset="$1-$ASSET_OS-$ASSET_ARCH"
   fetch_verified "$_asset" "$TMP/$1"
   chmod 0755 "$TMP/$1"
-  _out=$("$TMP/$1" version 2>&1) || die "the downloaded $1 does not run on this computer: $_out"
+  if ! _out=$("$TMP/$1" version 2>&1); then
+    case $_out in
+      *"Permission denied"*) die "the downloaded $1 would not start: $_out
+Your temporary folder ($TMP) may not allow running programs. Run this again with another one, for example: sudo env TMPDIR=/var/tmp sh ..." ;;
+    esac
+    die "the downloaded $1 does not run on this computer: $_out"
+  fi
   NEW_VERSION=${_out#"$1 "}
 }
 
@@ -534,7 +608,12 @@ install_agent() {
     say "fleet-agent $NEW_VERSION is already installed."
     BIN_CHANGED=no
   else
-    if [ -n "$_old" ]; then say "Updating ${_old} to $NEW_VERSION"; else say "Installing fleet-agent $NEW_VERSION"; fi
+    if [ -n "$_old" ]; then
+      say "Updating ${_old} to $NEW_VERSION"
+      UPGRADED_FROM=$_old
+    else
+      say "Installing fleet-agent $NEW_VERSION"
+    fi
     make_dir "$BIN_DIR"
     install_file "$TMP/fleet-agent" "$_bin" 0755
     BIN_CHANGED=yes
@@ -542,22 +621,27 @@ install_agent() {
 
   _paired=no
   _join_failed=no
+  _was_paired=no
+  [ -f "$AGENT_DATA/hub.json" ] && _was_paired=yes
   if [ -n "$_join" ]; then
-    if [ -f "$AGENT_DATA/hub.json" ]; then
-      _paired=already
-      say ""
-      say "This rig is already paired with a hub, so it was left as it is."
-      say "To pair it with another hub: sudo fleet-agent leave, then run this again."
-    else
-      say ""
-      say "Pairing with your hub..."
-      if _out=$(FLEET_AGENT_DATA="$AGENT_DATA" "$_bin" join "$_join" 2>&1); then
-        _paired=yes
-        printf '%s\n' "$_out" | sed 's/^/  /'
-      else
-        _join_failed=yes
-        printf '%s\n' "$_out" | sed 's/^/  /' >&2
+    say ""
+    say "Pairing with your hub..."
+    # A rig that is already paired joins again too: that is how a rig the hub
+    # forgot gets back in. The running agent notices the new pairing by itself.
+    if _out=$(FLEET_AGENT_DATA="$AGENT_DATA" "$_bin" join "$_join" 2>&1); then
+      _paired=yes
+      printf '%s\n' "$_out" | sed -e '/^If the agent is not running yet/d' -e 's/^/  /'
+      if [ "$_was_paired" = yes ]; then
+        say "  This rig was paired before. The new pairing replaces the old one. If the old hub still"
+        say "  lists this rig, remove it there."
       fi
+    elif [ "$_was_paired" = yes ]; then
+      _paired=already
+      printf '%s\n' "$_out" | sed 's/^/  /' >&2
+      warn "  That code did not work, so this rig keeps the pairing it already had."
+    else
+      _join_failed=yes
+      printf '%s\n' "$_out" | sed 's/^/  /' >&2
     fi
   fi
 
@@ -566,7 +650,11 @@ install_agent() {
     write_agent_unit "$TMP/fleet-agent.service"
     write_unit fleet-agent.service "$TMP/fleet-agent.service"
     _restart=no
-    if [ "$BIN_CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ]; then _restart=yes; fi
+    if [ "$BIN_CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ]; then
+      _restart=yes
+    elif unit_active fleet-agent.service && running_old fleet-agent.service; then
+      _restart=yes # an earlier update was cut short before the restart
+    fi
     if [ "$_restart" = yes ] && unit_active fleet-agent.service; then
       say ""
       say "Restarting the agent. A miner it started stops with it; start it again from the dashboard."
@@ -584,13 +672,31 @@ install_agent() {
   if [ "$_paired" = yes ]; then
     say "Next: open the dashboard, check that the waiting rig shows the pairing code above, and press Accept."
   elif [ "$_join_failed" = yes ]; then
-    warn "This rig is NOT paired yet. Fix the problem above, then run:  sudo fleet-agent join <code>"
+    warn "This rig is NOT paired yet. Fix the problem above, then run:  sudo $_bin join <code>"
     warn "(or run this installer again with a new code from the dashboard's Add a rig button)."
     exit 1
   elif [ "$_paired" = already ]; then
-    say "Next: use the dashboard as usual."
+    say "If the hub has forgotten this rig, press Add a rig on the dashboard and run the new command here."
+  elif [ "$_was_paired" = yes ]; then
+    say "This rig is paired with a hub already; use the dashboard as usual."
   else
-    say "Next: on the dashboard press Add a rig and paste the command it shows, or run:  sudo fleet-agent join <code>"
+    say "Next: on the dashboard press Add a rig and paste the command it shows, or run:  sudo $_bin join <code>"
+  fi
+  if [ -z "$_old" ]; then
+    say ""
+    say "Miner programs go in $AGENT_DATA/miners/<miner name>/ (use sudo to put them there). The"
+    say "dashboard shows the exact place when a plan needs a miner that is not there yet."
+  fi
+}
+
+# hub_cmd ARGS: run one of the hub's own commands against the hub's data. The
+# wrapper does that as the hub's user. (Without root, which only tests do, there
+# is no user to become, so the program is run directly.)
+hub_cmd() {
+  if is_root; then
+    "$BIN_DIR/fleet-hub" "$@"
+  else
+    FLEET_HUB_DATA="$HUB_DATA" "$LIBEXEC_DIR/fleet-hub" "$@"
   fi
 }
 
@@ -602,10 +708,23 @@ install_hub() {
     say "fleet-hub $NEW_VERSION is already installed."
     BIN_CHANGED=no
   else
-    if [ -n "$_old" ]; then say "Updating ${_old} to $NEW_VERSION"; else say "Installing fleet-hub $NEW_VERSION"; fi
+    if [ -n "$_old" ]; then
+      say "Updating ${_old} to $NEW_VERSION"
+      UPGRADED_FROM=$_old
+    else
+      say "Installing fleet-hub $NEW_VERSION"
+    fi
     BIN_CHANGED=yes
   fi
 
+  have runuser || die "needs the runuser program (package util-linux), which lets 'sudo fleet-hub ...' act as the hub's own user."
+  # Look at the data folder before changing anything: it must be empty, or be a hub's.
+  if [ -L "$HUB_DATA" ]; then
+    die "$HUB_DATA is a link. Give FLEET_HUB_DATA the real folder."
+  fi
+  if [ -d "$HUB_DATA" ] && [ -n "$(ls -A "$HUB_DATA" 2>/dev/null)" ] && [ ! -f "$HUB_DATA/hub.json" ]; then
+    die "$HUB_DATA already has files in it, and they do not look like a hub's data (there is no hub.json). Nothing was changed. Use an empty folder (FLEET_HUB_DATA), or move those files away."
+  fi
   if ! id "$HUB_USER" >/dev/null 2>&1; then
     have useradd || die "needs the useradd program to make the hub's user (package passwd or shadow-utils)"
     _nologin=$(command -v nologin || true)
@@ -614,9 +733,17 @@ install_hub() {
   fi
   make_dir "$LIBEXEC_DIR"
   make_dir "$BIN_DIR"
-  mkdir -p "$HUB_DATA" || die "could not create $HUB_DATA"
+  make_dir "$HUB_DATA"
   chmod 0700 "$HUB_DATA"
-  if is_root; then chown "$HUB_USER:$HUB_USER" "$HUB_DATA" || die "could not give $HUB_DATA to $HUB_USER"; fi
+  if is_root; then
+    chown "$HUB_USER:$HUB_USER" "$HUB_DATA" || die "could not give $HUB_DATA to $HUB_USER"
+    # Data from a hub that was started by hand as root belongs to root: hand it over,
+    # or the hub (which runs as its own user) cannot read its own key.
+    if [ -n "$(find "$HUB_DATA" ! -user "$HUB_USER" 2>/dev/null | head -n 1)" ]; then
+      say "Giving the hub's existing data to the user $HUB_USER..."
+      chown -R -h "$HUB_USER:$HUB_USER" "$HUB_DATA" || die "could not give the files in $HUB_DATA to $HUB_USER"
+    fi
+  fi
   if [ "$BIN_CHANGED" = yes ]; then install_file "$TMP/fleet-hub" "$_bin" 0755; fi
   write_hub_wrapper "$TMP/fleet-hub.wrapper"
   if ! same_file "$TMP/fleet-hub.wrapper" "$BIN_DIR/fleet-hub"; then
@@ -628,7 +755,11 @@ install_hub() {
     write_hub_unit "$TMP/fleet-hub.service"
     write_unit fleet-hub.service "$TMP/fleet-hub.service"
     _restart=no
-    if [ "$BIN_CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ]; then _restart=yes; fi
+    if [ "$BIN_CHANGED" = yes ] || [ "$UNIT_CHANGED" = yes ]; then
+      _restart=yes
+    elif unit_active fleet-hub.service && running_old fleet-hub.service; then
+      _restart=yes # an earlier update was cut short before the restart
+    fi
     start_service fleet-hub.service "$_restart"
     _i=0
     while [ "$_i" -lt 20 ] && [ ! -f "$HUB_DATA/hub.json" ]; do
@@ -637,12 +768,13 @@ install_hub() {
     done
   fi
 
-  _url=$("$BIN_DIR/fleet-hub" url 2>/dev/null || true)
+  _url=$(hub_cmd url 2>/dev/null || true)
   _code=''
+  _out=''
   _have_data=no
   [ -f "$HUB_DATA/hub.json" ] && _have_data=yes
   if [ "$_have_data" = yes ]; then
-    if _out=$("$BIN_DIR/fleet-hub" setup-code 2>&1); then
+    if _out=$(hub_cmd setup-code 2>&1); then
       _code=$(printf '%s\n' "$_out" | sed -n 's/^ *Setup code: *//p' | head -n 1)
     fi
   fi
@@ -651,17 +783,27 @@ install_hub() {
   if [ "$USE_SYSTEMD" = yes ]; then
     say "The hub is running and starts again whenever this computer does."
   else
-    say "Installed. Start the hub with:  sudo fleet-hub run   (nothing starts it for you here)"
+    say "Installed. Start the hub with:  sudo $BIN_DIR/fleet-hub run   (nothing starts it for you here)"
   fi
   say ""
   say "  1. Open   ${_url:-https://<this computer>:$HUB_PORT}"
-  say "     Your browser warns once, because the hub made its own security certificate. That is expected."
+  say "     Your browser warns once, because the hub made its own security certificate. That is expected:
+     choose Advanced, then Proceed (the wording differs a little between browsers)."
   if [ -n "$_code" ]; then
     say "  2. Enter the setup code   $_code   and choose a password."
   elif [ "$_have_data" = no ]; then
     say "  2. The hub prints a setup code the first time it starts. Enter it and choose a password."
   else
-    say "  2. Sign in with your password. (Forgot it? sudo fleet-hub reset-password)"
+    case $_out in
+      *"already has a password"*)
+        say "  2. Sign in with your password. (Forgot it? sudo $BIN_DIR/fleet-hub reset-password)"
+        ;;
+      *)
+        say "  2. Get the setup code with:  sudo $BIN_DIR/fleet-hub setup-code   then enter it and choose a password."
+        _first=$(printf '%s\n' "$_out" | head -n 1)
+        if [ -n "$_first" ]; then say "     (The installer could not get it itself: $_first)"; fi
+        ;;
+    esac
   fi
   say "  3. Press Add a rig, and paste the command it shows on each rig."
   firewall_hint
@@ -727,7 +869,7 @@ uninstall_cmd() {
         purge_dir "$AGENT_DATA" fleet-agent agent.token hub.json miners
         rm -f "$CONF_DIR/agent.env"
       else
-        say "Kept your data in $AGENT_DATA (miners, logs, pairing). Add --purge to delete it."
+        say "Kept your data in $AGENT_DATA (miners, logs, pairing) and your settings in $CONF_DIR/agent.env. Add --purge to delete them."
       fi
       say "Also remove this rig on the hub's dashboard, so its key stops working there."
       ;;
@@ -743,7 +885,7 @@ uninstall_cmd() {
           userdel "$HUB_USER" >/dev/null 2>&1 || true
         fi
       else
-        say "Kept your data in $HUB_DATA (rigs, password, certificate). Add --purge to delete it."
+        say "Kept your data in $HUB_DATA (rigs, password, certificate), your settings in $CONF_DIR/hub.env and the user $HUB_USER. Add --purge to delete them."
       fi
       ;;
   esac
@@ -767,3 +909,7 @@ main() {
 }
 
 main "$@"
+
+}
+
+_fleet_installer "$@"
