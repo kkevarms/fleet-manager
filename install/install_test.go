@@ -1,3 +1,5 @@
+//go:build !windows
+
 package install
 
 // These tests run install.sh for real, as a person would (the script comes in

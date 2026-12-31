@@ -323,7 +323,9 @@ Linux (`install/windows_harness.ps1`) with the Windows-only calls (scheduled
 tasks, `icacls`, the firewall, the registry) replaced by stand-ins. **Those calls
 have never run on Windows,** and neither have the workflows in `.github/`.
 
-Known gaps: Linux needs systemd for the service (otherwise it installs the
+Known gaps: a rig remembers the hub's address from the moment it joined, so give
+the hub computer a fixed address (a reservation on your router) or have it use a
+name (`FLEET_HUB_ADVERTISE`) before you add rigs; Linux needs systemd for the service (otherwise it installs the
 program and says how to start it); no macOS, no 32-bit or Windows-on-ARM
 builds; the agent on Windows writes no log file when started at boot (if it does
 not stay running the installer runs it in front of you and shows why); Windows

@@ -1,3 +1,5 @@
+//go:build !windows
+
 package install
 
 // fakeSystemctl stands in for systemd inside the tests. It records every call

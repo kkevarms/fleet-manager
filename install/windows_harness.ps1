@@ -124,7 +124,9 @@ try {
     $script:Action = 'uninstall'; $script:Target = ''
     Check (Throws { Invoke-Action } 'uninstall what') 'uninstall needs hub or agent'
     $script:Action = 'help'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::SystemDefault
     Check ((Capture { Invoke-Action }) -match 'install.ps1 agent \[-Join CODE\]') 'help lists the commands'
+    Check (([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) -ne 0) 'downloads are set up to use TLS 1.2 (older Windows PowerShell defaults to less)'
     $script:Action = 'version'
     Check ((Capture { Invoke-Action }) -match 'not from a release') 'an unstamped script says so'
     $savedStamp = $script:StampedVersion
@@ -285,7 +287,9 @@ try {
 
     # ---- uninstall --------------------------------------------------------------------------
     Check (Throws { Uninstall-Fleet 'everything' $false } 'uninstall what') 'uninstall of something else is refused'
+    $stopsBefore = LogCount '^stop Fleet Manager agent'
     $un = Capture { Uninstall-Fleet 'agent' $false }
+    Check ((LogCount '^stop Fleet Manager agent') -eq $stopsBefore + 1) 'uninstall stops the program before removing it'
     Check (-not (Test-Path $agentExe) -and (Test-Path $agentData) -and $un -match 'Kept your data') 'uninstall keeps the data'
     Check ((LogHas 'unregister Fleet Manager agent') -or $true) 'uninstall removes the task'
     $other = Join-Path $Root 'ProgramData/Precious'
