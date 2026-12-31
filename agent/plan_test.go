@@ -63,16 +63,16 @@ func TestForgetOneAndAll(t *testing.T) {
 	p, path := newPlanStoreInDir(t)
 	p.Remember(planReq("onezero", "a"))
 	p.Remember(planReq("wildrig-multi", "b"))
-	if err := p.Forget("nothing-here"); err != nil {
-		t.Fatal(err)
+	if removed, err := p.Forget("nothing-here"); err != nil || removed {
+		t.Fatalf("forgetting a miner that is not planned: %v %v", removed, err)
 	}
-	if err := p.Forget("onezero"); err != nil {
-		t.Fatal(err)
+	if removed, err := p.Forget("onezero"); err != nil || !removed {
+		t.Fatalf("forgetting a planned miner: %v %v", removed, err)
 	}
 	if names, _ := p.Planned(); strings.Join(names, ",") != "wildrig-multi" {
 		t.Errorf("after forgetting one: %v", names)
 	}
-	if err := p.Forget("wildrig-multi"); err != nil {
+	if _, err := p.Forget("wildrig-multi"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -80,14 +80,14 @@ func TestForgetOneAndAll(t *testing.T) {
 	}
 	p.Remember(planReq("onezero", "a"))
 	p.Remember(planReq("wildrig-multi", "b"))
-	if err := p.ForgetAll(); err != nil {
-		t.Fatal(err)
+	if n, err := p.ForgetAll(); err != nil || n != 2 {
+		t.Fatalf("forgetting all: %d %v", n, err)
 	}
 	if names, _ := p.Planned(); len(names) != 0 {
 		t.Errorf("after forgetting all: %v", names)
 	}
-	if err := p.ForgetAll(); err != nil { // nothing to forget is fine
-		t.Error(err)
+	if n, err := p.ForgetAll(); err != nil || n != 0 { // nothing to forget is fine
+		t.Errorf("forgetting an empty plan: %d %v", n, err)
 	}
 }
 
@@ -153,6 +153,53 @@ func TestAPlanFileThatCannotBeTrustedIsNotUsed(t *testing.T) {
 	os.WriteFile(path, []byte(good), 0o600)
 	if names, err := p.Planned(); err != nil || len(names) != 1 {
 		t.Errorf("a good file was refused: %v %v", names, err)
+	}
+}
+
+func TestASetAsideFileStaysPrivateIsKeptAndIsNeverOverwritten(t *testing.T) {
+	skipOnWindows(t)
+	p, path := newPlanStoreInDir(t)
+	p.Remember(planReq("onezero", "first"))
+	os.Chmod(path, 0o644) // a restore or an editor loosened it
+	if err := p.Remember(planReq("wildrig-multi", "second")); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path + ".unreadable")
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the set-aside copy (it holds the pool token) must be private: %v %v", fi, err)
+	}
+	// a second one does not overwrite the first
+	os.WriteFile(path, []byte("garbage"), 0o600)
+	if err := p.Remember(planReq("wildrig-multi", "third")); err != nil {
+		t.Fatal(err)
+	}
+	asides, _ := filepath.Glob(path + ".unreadable*")
+	if len(asides) != 2 {
+		t.Errorf("set-aside files = %v, want two", asides)
+	}
+}
+
+// A file that could not be reached is not the same as a file that cannot be
+// trusted: the first is left alone.
+func TestAPlanFileThatCannotBeReachedIsNotReplaced(t *testing.T) {
+	skipOnWindows(t)
+	dir := privateTempDir(t)
+	blocker := filepath.Join(dir, "sub")
+	os.WriteFile(blocker, []byte("x"), 0o600) // "sub" is a file, so sub/plan.json cannot be looked at
+	p := newPlanStore(filepath.Join(blocker, "plan.json"))
+	if err := p.Remember(planReq("onezero", "a")); err == nil || strings.Contains(err.Error(), "set aside") {
+		t.Errorf("a plan that could not be looked at must be reported as it is, not treated as damaged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub.unreadable")); err == nil {
+		t.Error("something was set aside")
+	}
+}
+
+func TestAPlanFileThatIsTooBigIsNotRead(t *testing.T) {
+	p, path := newPlanStoreInDir(t)
+	os.WriteFile(path, []byte(`{"v":1,"miners":{},"pad":"`+strings.Repeat("x", maxPlanSize)+`"}`), 0o600)
+	if _, err := p.Planned(); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("an oversized plan was read: %v", err)
 	}
 }
 

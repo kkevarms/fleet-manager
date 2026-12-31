@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,15 +59,25 @@ type planStore struct {
 
 func newPlanStore(path string) *planStore { return &planStore{path: path} }
 
+// planIOError is a failure to reach the file (as opposed to a file that is
+// there but cannot be trusted). A caller that is about to change the plan must
+// not replace a file it merely failed to read.
+type planIOError struct{ err error }
+
+func (e *planIOError) Error() string { return e.err.Error() }
+func (e *planIOError) Unwrap() error { return e.err }
+
+func emptyPlan() planFile { return planFile{V: planVersion, Miners: map[string]plannedMiner{}} }
+
 // read returns the saved plan; a missing file is an empty plan.
 func (p *planStore) read() (planFile, error) {
-	empty := planFile{V: planVersion, Miners: map[string]plannedMiner{}}
+	empty := emptyPlan()
 	info, err := os.Lstat(p.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return empty, nil
 	}
 	if err != nil {
-		return empty, err
+		return empty, &planIOError{err}
 	}
 	if !info.Mode().IsRegular() {
 		return empty, fmt.Errorf("%s is not a regular file", p.path)
@@ -77,7 +90,7 @@ func (p *planStore) read() (planFile, error) {
 	}
 	data, err := os.ReadFile(p.path)
 	if err != nil {
-		return empty, err
+		return empty, &planIOError{err}
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -105,19 +118,30 @@ func (p *planStore) read() (planFile, error) {
 	return f, nil
 }
 
-// readForUpdate is read for a caller about to change the file. A file that
-// cannot be read is set aside (so nothing is lost) and replaced, rather than
-// blocking every plan from then on.
+// readForUpdate is read for a caller about to change the file. A file that is
+// there but cannot be trusted (it is damaged, written by a newer agent, or
+// readable by others) is set aside, mode 0600 and logged, and replaced, rather
+// than blocking every plan from then on. A file that could not be reached at
+// all is left alone and the error is returned.
 func (p *planStore) readForUpdate() (planFile, error) {
 	f, err := p.read()
 	if err == nil {
 		return f, nil
 	}
+	var ioe *planIOError
+	if errors.As(err, &ioe) {
+		return f, err
+	}
 	aside := p.path + ".unreadable"
-	if rerr := os.Rename(p.path, aside); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+	if _, serr := os.Lstat(aside); serr == nil {
+		aside += "-" + strconv.FormatInt(time.Now().Unix(), 10) // keep an earlier one
+	}
+	if rerr := os.Rename(p.path, aside); rerr != nil {
 		return f, fmt.Errorf("%v (and it could not be set aside: %v)", err, rerr)
 	}
-	return planFile{V: planVersion, Miners: map[string]plannedMiner{}}, nil
+	os.Chmod(aside, 0o600) // it holds the same secrets as the plan did
+	log.Printf("WARNING: the saved plan could not be used (%v). It was moved to %s, with the pool token it may hold; delete that file when you no longer need it. Miners that were only in it will not start again after a restart.", err, aside)
+	return emptyPlan(), nil
 }
 
 // write replaces the file in one step, so a power cut leaves the old plan or
@@ -161,7 +185,29 @@ func (p *planStore) write(f planFile) error {
 	return nil
 }
 
-// Remember records that this miner should be running with this request.
+// RememberKeeping records that this miner should be running with this request.
+// Of the other miners in the plan, only those in keep stay: the ones running
+// right now. A miner that was planned but is not running (it crashed, or its
+// resume has not happened yet) is replaced by the miner started now, so a
+// rig switched from one miner to another does not bring the old one back after
+// the next restart.
+func (p *planStore) RememberKeeping(req FlightSheetRequest, keep map[string]bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f, err := p.readForUpdate()
+	if err != nil {
+		return err
+	}
+	for name := range f.Miners {
+		if name != req.Miner && !keep[name] {
+			delete(f.Miners, name)
+		}
+	}
+	f.Miners[req.Miner] = plannedMiner{Request: req, Saved: time.Now().UTC().Truncate(time.Second)}
+	return p.write(f)
+}
+
+// Remember records that this miner should be running, leaving the rest alone.
 func (p *planStore) Remember(req FlightSheetRequest) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -173,31 +219,34 @@ func (p *planStore) Remember(req FlightSheetRequest) error {
 	return p.write(f)
 }
 
-// Forget takes one miner out of the plan.
-func (p *planStore) Forget(miner string) error {
+// Forget takes one miner out of the plan and says whether it was in it.
+func (p *planStore) Forget(miner string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	f, err := p.readForUpdate()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, ok := f.Miners[miner]; !ok {
-		return nil
+		return false, nil
 	}
 	delete(f.Miners, miner)
-	return p.write(f)
+	return true, p.write(f)
 }
 
-// ForgetAll empties the plan.
-func (p *planStore) ForgetAll() error {
+// ForgetAll empties the plan and says how many miners it held.
+func (p *planStore) ForgetAll() (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, err := p.read(); err == nil {
-		return p.write(planFile{})
+	f, err := p.readForUpdate()
+	if err != nil {
+		return 0, err
 	}
-	// An unreadable file is set aside, which also empties the plan.
-	_, err := p.readForUpdate()
-	return err
+	n := len(f.Miners)
+	if n == 0 {
+		return 0, nil
+	}
+	return n, p.write(planFile{})
 }
 
 // Get returns what the plan says about one miner.
@@ -226,4 +275,18 @@ func (p *planStore) Planned() ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// CleanTemp removes what a write that was cut short (a power cut between
+// creating the temporary file and renaming it) left behind. They hold the same
+// secrets as the plan. Call it only when no write can be under way, at start.
+func (p *planStore) CleanTemp() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(p.path), ".plan.json.*"))
+	for _, f := range left {
+		if strings.HasPrefix(filepath.Base(f), ".plan.json.") {
+			os.Remove(f)
+		}
+	}
 }

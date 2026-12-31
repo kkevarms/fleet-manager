@@ -242,6 +242,52 @@ func (p MinerProfile) RequiredInputs() []string {
 	return out
 }
 
+// UsedInputs lists every flight-sheet field the profile's templates mention,
+// whether they always use it or only when it is filled in. A caller that keeps
+// a flight sheet around (the agent, to start a miner again after a restart)
+// can drop the rest: a secret the miner never reads has no reason to be stored.
+func (p MinerProfile) UsedInputs() map[string]bool {
+	used := map[string]bool{}
+	add := func(tmpl string) {
+		t, err := template.New("").Parse(tmpl)
+		if err != nil || t.Tree == nil || t.Tree.Root == nil {
+			return
+		}
+		collectFields(t.Tree.Root, used)
+	}
+	for _, tmpl := range p.ArgsTemplate {
+		add(tmpl)
+	}
+	for _, tmpl := range p.ConfigPatchTemplate {
+		add(tmpl)
+	}
+	return used
+}
+
+func collectFields(n parse.Node, into map[string]bool) {
+	switch n := n.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return
+		}
+		for _, c := range n.Nodes {
+			collectFields(c, into)
+		}
+	case *parse.ActionNode:
+		if f, err := singleField(n.Pipe); err == nil {
+			into[fieldName(f)] = true
+		}
+	case *parse.IfNode:
+		if f, err := singleField(n.Pipe); err == nil {
+			into[fieldName(f)] = true
+		}
+		collectFields(n.List, into)
+		if n.ElseList != nil {
+			collectFields(n.ElseList, into)
+		}
+	}
+}
+
 func (in RenderInput) get(name string) string {
 	switch name {
 	case "algo":

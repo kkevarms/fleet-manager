@@ -20,8 +20,11 @@ type runningMiner struct {
 	Pid        int      `json:"pid"`
 	LogPath    string   `json:"log_path,omitempty"`
 	Alive      bool     `json:"alive"`
-	cmd        *exec.Cmd
-	logFile    *os.File
+	// Planned marks a row that is only in the saved plan: the miner is not
+	// running now and will be started again (see resume.go).
+	Planned bool `json:"planned,omitempty"`
+	cmd     *exec.Cmd
+	logFile *os.File
 }
 
 var (

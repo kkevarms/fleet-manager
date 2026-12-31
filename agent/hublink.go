@@ -276,6 +276,9 @@ func leaveCmd(stdout io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(stdout, "This rig no longer reports to a hub. Remove it from the hub's dashboard too, so its key stops working there.")
+	if _, err := os.Stat(newLayout(root).PlanFile); err == nil {
+		fmt.Fprintf(stdout, "It keeps what it was told to mine, and starts it again by itself after a restart. To stop that, press Stop on the rig's own dashboard, or delete %s.\n", newLayout(root).PlanFile)
+	}
 	return nil
 }
 
@@ -618,16 +621,26 @@ func (l *hubLink) runCommand(cmd proto.Command) (string, error) {
 	case proto.CmdStopMiners:
 		l.srv.minerMu.Lock()
 		defer l.srv.minerMu.Unlock()
-		// A stop means the rig should stay idle, also after a restart.
-		l.srv.forgetAllPlans()
 		n, err := stopAllMiners(8 * time.Second)
+		// A stop means the rig should stay idle, also after a restart, whether or
+		// not anything could be killed.
+		planned, note := l.srv.forgetAllPlans()
 		if err != nil {
 			return "", err
 		}
+		var detail string
 		if n == 0 {
-			return "the agent had no miner of its own to stop (it cannot stop one started by hand, or before the agent last restarted)", nil
+			detail = "the agent had no miner of its own to stop (it cannot stop one started by hand, or before the agent last restarted)"
+		} else {
+			detail = fmt.Sprintf("stopped %d miner(s)", n)
 		}
-		return fmt.Sprintf("stopped %d miner(s)", n), nil
+		if planned > 0 {
+			detail += ". Nothing will start again after a restart"
+		}
+		if note != "" {
+			detail += ". Note: " + note
+		}
+		return detail, nil
 	case proto.CmdSetPowerLimit:
 		// A wedged driver makes every call cost the full timeout; a Stop queued
 		// behind several of these must not wait for each one in turn.

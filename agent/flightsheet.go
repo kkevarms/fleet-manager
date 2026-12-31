@@ -279,16 +279,47 @@ func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "stop miner=%s", req.Miner)
 	s.minerMu.Lock()
 	defer s.minerMu.Unlock()
-	// Forget first: a stop is a decision that the miner should not come back,
-	// even when it is no longer running or cannot be stopped from here.
-	s.forgetPlan(req.Miner)
-	if err := stopMinerProcess(req.Miner); err != nil {
-		writeError(w, err)
+	stopErr := stopMinerProcess(req.Miner)
+	// A stop is a decision that the miner should not come back, also when it was
+	// not running (it died, or has not been started again yet) or could not be
+	// killed from here. The kill goes first so a slow disk cannot delay it.
+	removed, note := s.forgetPlan(req.Miner)
+	out := map[string]any{"ok": true}
+	if note != "" {
+		out["resume_warning"] = note
+	}
+	switch {
+	case stopErr == nil:
+	case removed && isConflict(stopErr):
+		// Nothing to kill, but the plan was cancelled: that is what was asked.
+		out["note"] = req.Miner + " was not running; it will not be started again after a restart"
+	default:
+		writeError(w, stopErr)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, out)
 }
 
+func isConflict(err error) bool {
+	var he *httpx.Error
+	return errors.As(err, &he) && he.Status == http.StatusConflict
+}
+
+// handleRunning lists the miners this agent started, and the ones in the saved
+// plan that are not running (waiting to start again, or crashed and not yet
+// retried), so the dashboard offers a Stop button, which cancels them.
 func (s *server) handleRunning(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, listRunningMiners())
+	out := listRunningMiners()
+	if planned, err := s.plan.Planned(); err == nil {
+		have := map[string]bool{}
+		for _, m := range out {
+			have[m.Miner] = true
+		}
+		for _, name := range planned {
+			if !have[name] {
+				out = append(out, runningMiner{Miner: name, Planned: true})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

@@ -20,6 +20,7 @@ import (
 // Tests do not wait seconds for a rig to "boot".
 func init() {
 	resumeDelays = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond, 20 * time.Millisecond}
+	resumeWatch = 250 * time.Millisecond
 }
 
 func onezeroSheet() map[string]any {
@@ -137,11 +138,16 @@ func TestStopCancelsAMinerThatAlreadyDied(t *testing.T) {
 	if planNames(t, e) != "onezero" {
 		t.Fatal("a miner that merely died should still be planned")
 	}
-	if code, _ := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusConflict {
-		t.Errorf("stopping a dead miner: %d, want 409 (nothing to stop)", code)
+	code, body := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"})
+	if code != http.StatusOK || !strings.Contains(string(body), "will not be started again after a restart") {
+		t.Errorf("stopping a dead miner that is planned: %d %s, want 200 saying it will not start again", code, body)
 	}
 	if planNames(t, e) != "" {
 		t.Error("Stop did not cancel the plan of a miner that was not running")
+	}
+	// with nothing planned and nothing running there is still nothing to stop
+	if code, _ := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusConflict {
+		t.Errorf("stopping a miner that is neither running nor planned: %d, want 409", code)
 	}
 }
 
@@ -281,8 +287,8 @@ func TestAStopDuringTheWaitIsNotOverridden(t *testing.T) {
 	t.Cleanup(func() { resumeDelays = old })
 	e2.srv.resumePlanned(context.Background())
 	time.Sleep(50 * time.Millisecond)
-	if code, _ := e2.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusConflict {
-		t.Fatalf("stop before the resume: %d", code) // not running yet: nothing to kill
+	if code, body := e2.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusOK {
+		t.Fatalf("stop before the resume: %d %s", code, body) // not running yet: it cancels the plan
 	}
 	time.Sleep(700 * time.Millisecond)
 	if left := aliveMiners(); len(left) != 0 {
@@ -296,9 +302,9 @@ func TestResumeLeavesAMinerAlreadyStartedAlone(t *testing.T) {
 	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
 	e.authed("POST", "/flightsheet/apply", onezeroSheet())
 	pid := aliveMiners()[0].Pid
-	done, err := e.srv.resumeOnce("onezero")
-	if !done || err != nil {
-		t.Fatalf("resume of a running miner: %v %v", done, err)
+	out, err := e.srv.resumeOnce("onezero")
+	if out != resumeFinished || err != nil {
+		t.Fatalf("resume of a running miner: %v %v", out, err)
 	}
 	if now := aliveMiners(); len(now) != 1 || now[0].Pid != pid {
 		t.Errorf("a running miner was restarted: %+v", now)
@@ -331,9 +337,9 @@ func TestResumeGivesUpOnAPlanThatNoLongerPasses(t *testing.T) {
 	// a plan for a miner this agent does not know (an agent that was downgraded)
 	e.srv.plan.Remember(FlightSheetRequest{Miner: "from-the-future", Algo: "a", PoolURL: "p:1", Worker: "w", Wallet: WalletInput{Primary: "x"}})
 	for _, name := range []string{"onezero", "from-the-future"} {
-		done, err := e.srv.resumeOnce(name)
-		if !done || err == nil {
-			t.Errorf("%s: done=%v err=%v; a plan that cannot pass is final", name, done, err)
+		out, err := e.srv.resumeOnce(name)
+		if out != resumeFinal || err == nil {
+			t.Errorf("%s: outcome=%v err=%v; a plan that cannot pass is final", name, out, err)
 		}
 	}
 	if len(aliveMiners()) != 0 {
@@ -344,19 +350,46 @@ func TestResumeGivesUpOnAPlanThatNoLongerPasses(t *testing.T) {
 	}
 }
 
-func TestResumeReportsAMinerThatDiesAtOnceAndTriesAgain(t *testing.T) {
+func TestAResumedMinerThatDiesWhileBeingWatchedIsTriedAgain(t *testing.T) {
 	skipOnWindows(t)
 	e := newTestEnv(t)
-	e.fakeMiner("onezero", "onezerominer", "echo driver not ready >&2; exit 3")
+	// a driver that is not ready: the miner runs for a moment and gives up
+	e.fakeMiner("onezero", "onezerominer", "sleep 0.1; echo driver not ready >&2; exit 3")
 	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
-	done, err := e.srv.resumeOnce("onezero")
-	if done || err == nil || !strings.Contains(err.Error(), "stopped straight away") {
-		t.Errorf("a miner that died at once: done=%v err=%v", done, err)
+	out, err := e.srv.resumeOnce("onezero")
+	if out != resumeStarted || err != nil {
+		t.Fatalf("first try: %v %v", out, err)
+	}
+	stayed, werr := e.srv.watchResumed(context.Background(), "onezero")
+	if stayed || werr == nil || !strings.Contains(werr.Error(), "stopped") {
+		t.Errorf("a miner that died inside the watch counted as resumed: %v %v", stayed, werr)
 	}
 	e.fakeMiner("onezero", "onezerominer", "exec sleep 30") // the driver is there on the next try
-	done, err = e.srv.resumeOnce("onezero")
-	if !done || err != nil || len(aliveMiners()) != 1 {
-		t.Errorf("second try: done=%v err=%v running=%d", done, err, len(aliveMiners()))
+	if out, err = e.srv.resumeOnce("onezero"); out != resumeStarted || err != nil {
+		t.Fatalf("second try: %v %v", out, err)
+	}
+	if stayed, werr = e.srv.watchResumed(context.Background(), "onezero"); !stayed || werr != nil {
+		t.Errorf("a miner that stayed up: %v %v", stayed, werr)
+	}
+}
+
+// The whole loop: a miner that dies a moment after it starts is started again
+// by the schedule, without anyone looking.
+func TestResumeRetriesAMinerThatKeepsDyingUntilItStaysUp(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	flag := filepath.Join(e.layout.Root, "second-run")
+	// the first run dies after a moment; the second finds the flag file and stays up
+	e.fakeMiner("onezero", "onezerominer", "if [ -e '"+flag+"' ]; then exec sleep 30; fi; touch '"+flag+"'; sleep 0.05; exit 3")
+	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
+	e.srv.resumePlanned(context.Background())
+	waitUntil(t, "the second start to stay up", 8*time.Second, func() bool {
+		_, err := os.Stat(flag)
+		return err == nil && len(aliveMiners()) == 1 && aliveMiners()[0].Alive
+	})
+	time.Sleep(400 * time.Millisecond)
+	if len(aliveMiners()) != 1 {
+		t.Errorf("the miner did not stay up: %+v", aliveMiners())
 	}
 }
 
@@ -434,9 +467,9 @@ func TestResumeDoesNotStartASecondCopyOfAMinerRunningOutsideTheAgent(t *testing.
 	t.Cleanup(func() { orphan.Process.Kill(); orphan.Wait() })
 
 	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
-	done, rerr := e.srv.resumeOnce("onezero")
-	if !done || rerr == nil || !strings.Contains(rerr.Error(), "not under this agent") {
-		t.Fatalf("resume next to a running miner: done=%v err=%v", done, rerr)
+	out, rerr := e.srv.resumeOnce("onezero")
+	if out != resumeLater || rerr == nil || !strings.Contains(rerr.Error(), "not under this agent") {
+		t.Fatalf("resume next to a running miner: outcome=%v err=%v (tried again later, not given up)", out, rerr)
 	}
 	if len(aliveMiners()) != 0 {
 		t.Error("a second copy was started")
@@ -582,4 +615,366 @@ func runningOf(t *testing.T, addr, token string) []runningMiner {
 		}
 	}
 	return alive
+}
+
+// ---- what the review found --------------------------------------------------------
+
+// Applying another miner from the dashboard replaces what was only waiting to
+// resume or had stopped, but keeps what is running now.
+func TestApplyingAnotherMinerReplacesWhatWasOnlyPlanned(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	e.fakeMiner("wildrig-multi", "wildrig-multi", "exec sleep 30")
+	if code, body := e.authed("POST", "/flightsheet/apply", onezeroSheet()); code != http.StatusOK {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	stopAllMiners(3 * time.Second) // onezero crashes at night; it is still planned
+	if planNames(t, e) != "onezero" {
+		t.Fatalf("plan = %q", planNames(t, e))
+	}
+	if code, body := e.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusOK {
+		t.Fatalf("apply wildrig: %d %s", code, body)
+	}
+	if planNames(t, e) != "wildrig-multi" {
+		t.Errorf("after switching miners the plan is %q, want only wildrig-multi", planNames(t, e))
+	}
+	// and after a restart only the one the owner switched to comes back
+	e2 := e.restarted()
+	e2.srv.resumePlanned(context.Background())
+	waitUntil(t, "wildrig to come back", 5*time.Second, func() bool { return len(aliveMiners()) == 1 })
+	time.Sleep(400 * time.Millisecond)
+	if m := aliveMiners(); len(m) != 1 || m[0].Miner != "wildrig-multi" {
+		t.Errorf("after the restart: %+v", m)
+	}
+
+	// a miner that is running stays in the plan when another is added
+	if code, body := e2.authed("POST", "/flightsheet/apply", onezeroSheet()); code != http.StatusOK {
+		t.Fatalf("apply onezero: %d %s", code, body)
+	}
+	if planNames(t, e2) != "onezero,wildrig-multi" {
+		t.Errorf("two miners running, plan = %q", planNames(t, e2))
+	}
+}
+
+// The owner sees an idle rig during the first seconds after a restart and
+// applies something else: the waiting resume must not start the old one next to it.
+func TestApplyingDuringTheWaitCancelsTheResumeOfAnotherMiner(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	e.fakeMiner("wildrig-multi", "wildrig-multi", "exec sleep 30")
+	e.authed("POST", "/flightsheet/apply", onezeroSheet())
+	e2 := e.restarted()
+	old := resumeDelays
+	resumeDelays = []time.Duration{400 * time.Millisecond}
+	t.Cleanup(func() { resumeDelays = old })
+	e2.srv.resumePlanned(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if code, body := e2.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusOK {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if m := aliveMiners(); len(m) != 1 || m[0].Miner != "wildrig-multi" {
+		t.Errorf("running after the wait: %+v, want only wildrig-multi", m)
+	}
+}
+
+func TestAMinerWaitingToResumeIsListedAndStopCancelsIt(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
+	code, body := e.authed("GET", "/flightsheet/running", nil)
+	var rows []runningMiner
+	json.Unmarshal(body, &rows)
+	if code != http.StatusOK || len(rows) != 1 || rows[0].Miner != "onezero" || !rows[0].Planned || rows[0].Alive {
+		t.Fatalf("running list = %d %s", code, body)
+	}
+	if code, body := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	_, body = e.authed("GET", "/flightsheet/running", nil)
+	if strings.TrimSpace(string(body)) != "[]" {
+		t.Errorf("a cancelled miner is still listed: %s", body)
+	}
+}
+
+// A plan that cannot be changed must not be reported as changed.
+func TestStopSaysWhenTheSavedPlanCouldNotBeCleared(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	sub := filepath.Join(e.layout.Root, "sub")
+	os.Mkdir(sub, 0o700)
+	e.srv.plan.path = filepath.Join(sub, "plan.json")
+	if code, body := e.authed("POST", "/flightsheet/apply", onezeroSheet()); code != http.StatusOK {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	// the place the plan lives in stops being a folder: reading it now fails
+	os.RemoveAll(sub)
+	os.WriteFile(sub, []byte("x"), 0o600)
+	code, body := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"})
+	if code != http.StatusOK || !strings.Contains(string(body), "may start again after a restart") {
+		t.Errorf("stop with an unwritable plan: %d %s, want the miner stopped and a warning", code, body)
+	}
+	waitUntil(t, "the miner to be stopped anyway", 3*time.Second, func() bool { return len(aliveMiners()) == 0 })
+}
+
+func TestHubStopSaysWhatItDidToTheSavedPlan(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	t.Cleanup(func() { stopAllMiners(3 * time.Second) })
+	l.execute(proto.Command{ID: "c1", Type: proto.CmdApplyPlan, Plan: &onezeroPlan})
+	res := l.execute(proto.Command{ID: "c2", Type: proto.CmdStopMiners})
+	if !res.OK || !strings.Contains(res.Detail, "stopped 1") || !strings.Contains(res.Detail, "Nothing will start again after a restart") {
+		t.Errorf("stop: %+v", res)
+	}
+	// the save fails: the hub is told, and the miner is stopped all the same
+	l.execute(proto.Command{ID: "c3", Type: proto.CmdApplyPlan, Plan: &onezeroPlan})
+	sub := filepath.Join(e.layout.Root, "sub")
+	os.Mkdir(sub, 0o700)
+	e.srv.plan.path = filepath.Join(sub, "plan.json")
+	os.RemoveAll(sub)
+	os.WriteFile(sub, []byte("x"), 0o600)
+	res = l.execute(proto.Command{ID: "c4", Type: proto.CmdStopMiners})
+	if !res.OK || !strings.Contains(res.Detail, "Note:") || !strings.Contains(res.Detail, "may start again after a restart") {
+		t.Errorf("stop with an unwritable plan: %+v", res)
+	}
+	if len(aliveMiners()) != 0 {
+		t.Error("the miner should have been stopped anyway")
+	}
+}
+
+func TestHubPlanTellsTheHubWhenItCouldNotBeSaved(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	t.Cleanup(func() { stopAllMiners(3 * time.Second) })
+	e.srv.plan.path = filepath.Join(e.layout.Root, "no-such-folder", "plan.json")
+	res := l.execute(proto.Command{ID: "c1", Type: proto.CmdApplyPlan, Plan: &onezeroPlan})
+	if !res.OK || !strings.Contains(res.Detail, "started") || !strings.Contains(res.Detail, "Note:") || !strings.Contains(res.Detail, "will not start again by itself") {
+		t.Errorf("hub plan with an unwritable plan file: %+v", res)
+	}
+	if strings.Contains(res.Detail, "pool-secret") {
+		t.Error("a secret in the detail")
+	}
+}
+
+// What a profile does not read is not stored.
+func TestOnlyWhatTheMinerUsesIsSaved(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	sheet := onezeroSheet() // carries a pool token, which onezero's arguments never use
+	sheet["wallet"] = map[string]string{"primary": "abc123", "secondary": "other-wallet", "access_token": "pool-secret-token"}
+	if code, body := e.authed("POST", "/flightsheet/apply", sheet); code != http.StatusOK {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	raw := mustRead(t, e.layout.PlanFile)
+	if strings.Contains(raw, "pool-secret-token") || strings.Contains(raw, "other-wallet") {
+		t.Errorf("secrets the miner never reads were written to disk:\n%s", raw)
+	}
+	if !strings.Contains(raw, "abc123") {
+		t.Errorf("the wallet is missing:\n%s", raw)
+	}
+}
+
+// qli's config is edited, not started: nothing is saved, whichever way it comes,
+// and a hand-edited plan that names it is not carried out.
+func TestAConfigOnlyMinerIsNeverSavedOrResumed(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	cfg := filepath.Join(e.layout.MinersDir, "qli", "appsettings.json")
+	if err := os.WriteFile(cfg, []byte(`{"ClientSettings":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sheet := map[string]any{"miner": "qli", "algo": "qubic", "pool_url": "wss://wps.qubic.li/ws", "worker": "rig1",
+		"wallet": map[string]string{"primary": qubicAddr, "access_token": "tok" + strings.Repeat("a", 20)}}
+	if code, body := e.authed("POST", "/flightsheet/apply", sheet); code != http.StatusOK {
+		t.Fatalf("apply qli: %d %s", code, body)
+	}
+	if planNames(t, e) != "" {
+		t.Errorf("a config-only miner was saved from the dashboard: %q", planNames(t, e))
+	}
+	// an edited plan file that names it
+	before := mustRead(t, cfg)
+	req := requestFromSheet(t, sheet)
+	e.srv.plan.Remember(req)
+	out, err := e.srv.resumeOnce("qli")
+	if out != resumeFinal || err == nil {
+		t.Errorf("resuming a config-only miner: %v %v", out, err)
+	}
+	if mustRead(t, cfg) != before {
+		t.Error("a resume rewrote a miner's config file")
+	}
+}
+
+func TestADashboardApplyThatIsRefusedIsNotSaved(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	if code, _ := e.authed("POST", "/flightsheet/apply", onezeroSheet()); code != http.StatusConflict {
+		t.Fatalf("apply of a miner that is not installed: %d, want 409", code)
+	}
+	bad := onezeroSheet()
+	bad["pool_url"] = "stratum+tcp://x\n--evil"
+	if code, _ := e.authed("POST", "/flightsheet/apply", bad); code != http.StatusBadRequest {
+		t.Fatalf("invalid apply: %d, want 400", code)
+	}
+	if planNames(t, e) != "" {
+		t.Errorf("a refused apply was saved: %q", planNames(t, e))
+	}
+}
+
+func TestStoppingOneMinerKeepsTheOthersPlanned(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	e.fakeMiner("wildrig-multi", "wildrig-multi", "exec sleep 30")
+	e.authed("POST", "/flightsheet/apply", onezeroSheet())
+	e.authed("POST", "/flightsheet/apply", wildrigSheet())
+	if planNames(t, e) != "onezero,wildrig-multi" {
+		t.Fatalf("plan = %q", planNames(t, e))
+	}
+	if code, body := e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	if planNames(t, e) != "wildrig-multi" {
+		t.Errorf("stopping one miner changed the other's plan: %q", planNames(t, e))
+	}
+}
+
+// Everything that changes what runs, or what comes back, waits for the lock
+// the others hold: that is what keeps a resume from undoing a stop.
+func TestEveryMinerOperationWaitsForTheMinerLock(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	l, e := pairedLink(t, fh)
+	e.fakeMiner("onezero", "onezerominer", "exec sleep 30")
+	t.Cleanup(func() { stopAllMiners(3 * time.Second) })
+	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
+
+	ops := map[string]func(){
+		"dashboard apply": func() { e.authed("POST", "/flightsheet/apply", onezeroSheet()) },
+		"dashboard stop":  func() { e.authed("POST", "/flightsheet/stop", map[string]string{"miner": "onezero"}) },
+		"hub plan":        func() { l.execute(proto.Command{ID: "lock-1", Type: proto.CmdApplyPlan, Plan: &onezeroPlan}) },
+		"hub stop":        func() { l.execute(proto.Command{ID: "lock-2", Type: proto.CmdStopMiners}) },
+		"resume":          func() { e.srv.resumeOnce("onezero") },
+	}
+	e.srv.minerMu.Lock()
+	done := map[string]chan struct{}{}
+	for name, op := range ops {
+		ch := make(chan struct{})
+		done[name] = ch
+		go func(op func()) { op(); close(ch) }(op)
+	}
+	time.Sleep(400 * time.Millisecond)
+	for name, ch := range done {
+		select {
+		case <-ch:
+			t.Errorf("%s ran while the miner lock was held by someone else", name)
+		default:
+		}
+	}
+	e.srv.minerMu.Unlock()
+	for name, ch := range done {
+		select {
+		case <-ch:
+		case <-time.After(20 * time.Second):
+			t.Errorf("%s never finished after the lock was released", name)
+		}
+	}
+}
+
+// A reader must never see half a plan, whatever the writer is doing.
+func TestThePlanFileIsNeverSeenHalfWritten(t *testing.T) {
+	p, path := newPlanStoreInDir(t)
+	big := func(c string) FlightSheetRequest {
+		r := planReq("onezero", strings.Repeat(c, 200))
+		r.Wallet.AccessToken = strings.Repeat(c, 60000)
+		return r
+	}
+	if err := p.Remember(big("a")); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	bad := make(chan string, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if data, err := os.ReadFile(path); err == nil && !json.Valid(data) {
+				select {
+				case bad <- "a reader saw " + strings.TrimSpace(string(data[:min(len(data), 60)])) + "...":
+				default:
+				}
+				return
+			}
+		}
+	}()
+	for i := 0; i < 300; i++ {
+		c := "a"
+		if i%2 == 1 {
+			c = "b"
+		}
+		if err := p.Remember(big(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	select {
+	case msg := <-bad:
+		t.Error(msg)
+	default:
+	}
+}
+
+func TestTheShippedScheduleGivesTheDriverTimeAndDoesNotGiveUpEarly(t *testing.T) {
+	d := defaultResumeDelays()
+	if len(d) < 4 || d[0] < 10*time.Second {
+		t.Errorf("schedule %v: the first try must wait for the GPU driver (>= 10 s) and there must be several tries", d)
+	}
+	var total time.Duration
+	for i, x := range d {
+		total += x
+		if i > 0 && x < d[i-1] {
+			t.Errorf("the waits should not shrink: %v", d)
+		}
+	}
+	if total < 3*time.Minute || total > 15*time.Minute {
+		t.Errorf("the agent tries for %v in all; want a few minutes", total)
+	}
+	if defaultResumeWatch < 20*time.Second {
+		t.Errorf("a miner must stay up for a while to count as resumed: %v", defaultResumeWatch)
+	}
+}
+
+func TestLeftoverTemporaryPlanFilesAreRemovedAtStart(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	stale := filepath.Join(e.layout.Root, ".plan.json.123456")
+	os.WriteFile(stale, []byte("secret"), 0o600)
+	e.srv.resumePlanned(context.Background())
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a leftover temporary plan file (it holds the pool token) was kept: %v", err)
+	}
+}
+
+func TestLeaveSaysTheRigStillMinesAfterARestart(t *testing.T) {
+	skipOnWindows(t)
+	fh := newFakeHub(t)
+	_, e := pairedLink(t, fh)
+	e.srv.plan.Remember(requestFromSheet(t, onezeroSheet()))
+	var out strings.Builder
+	if err := leaveCmd(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "starts it again by itself after a restart") || !strings.Contains(out.String(), e.layout.PlanFile) {
+		t.Errorf("leave did not say that the rig keeps mining its plan:\n%s", out.String())
+	}
 }

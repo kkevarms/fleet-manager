@@ -147,19 +147,27 @@ privileged user, so it is closed by default:
   and `FLEET_AGENT_*` settings are not passed on to miners.
 - **Mining comes back after a restart.** When the agent starts a miner it writes
   the request down in `<data>/plan.json` (mode 0600, refused if others can read
-  it or it is a link). That file can hold a wallet address and a pool access
-  token, so treat it like `agent.token`. After the agent starts again (a reboot,
-  a power cut, an update) it reads the file and starts the miners in it once the
-  rig has had ten seconds to bring up its GPU driver, going through every check
-  an apply from the dashboard goes through, so a file that was edited can do no
-  more than a request could. If a miner is not installed yet or dies at once it
-  tries again after 20 s, 40 s, 90 s and 3 min, and then waits for the next
-  start. **Stop** on the dashboard or from the hub removes a miner from the
+  it or it is a link): only what that miner uses, which can include a wallet
+  address and a pool access token, so treat it like `agent.token`. After the
+  agent starts again (a reboot, a power cut, an update) it reads the file and
+  starts the miners in it once the rig has had ten seconds to bring up its GPU
+  driver, going through every check an apply from the dashboard goes through, so
+  a file that was edited can do no more than a request could. A miner counts as
+  resumed once it has stayed up for 30 seconds; one that is not installed yet or
+  stops sooner is tried again after 20 s, 40 s, 90 s and 3 min, and then left
+  for the next start. Keeping a miner alive after that is not built: one that
+  crashes later stays down. **Stop** on the dashboard (which lists a miner that
+  is waiting to start again, and cancels it) or from the hub removes it from the
   file, a plan from the hub replaces it, and deleting the file cancels it. A
-  miner that is already running outside the agent (started by hand, or left over
-  after the agent was killed) is left alone on Linux; elsewhere the agent cannot
+  miner applied from the dashboard is added to the miners still running and
+  replaces ones that were only waiting or had stopped. A miner already running
+  outside the agent (started by hand, or left over after the agent was killed)
+  is left alone on Linux and tried again later; elsewhere the agent cannot
   tell, so do not start the same miner by hand on a rig whose agent has a plan.
-  A miner the agent only configures (qli) is never in the file.
+  A file the agent cannot trust (damaged, from a newer agent, readable by
+  others) is moved to `plan.json.unreadable`, kept private, and logged; a miner
+  the agent only configures (qli) is never in the file. `fleet-agent leave`
+  keeps the plan: the rig still mines after a restart.
 - **Operations**: `nvidia-smi` calls time out after 10 s and run one at a time,
   rejected requests are logged at most once per 10 s with the path quoted, and
   every change to the rig is logged as an `audit:` line (never a wallet, token

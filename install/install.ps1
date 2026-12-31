@@ -400,7 +400,11 @@ function Install-Agent($cfg, [string]$Base, [string]$Arch, [string]$JoinCode, [b
         Register-FleetTask $task $exe 'SYSTEM' 'Fleet Manager agent (mining rig)'
         if ($changed -and $old) {
             Say ''
-            Say 'The agent was restarted. A miner it started stops with it; the agent normally starts it again within a minute. If it does not, start it from the dashboard.'
+            if (Test-Path -LiteralPath (Join-Path $cfg.AgentData 'plan.json')) {
+                Say 'The agent was restarted. A miner it started stops with it; the agent starts it again from its saved plan within a minute. If it does not, start it from the dashboard.'
+            } else {
+                Say 'The agent was restarted. A miner it started stops with it, and this agent has no saved plan to start it again from: start it again from the dashboard.'
+            }
         }
         if ($changed -or -not $wasRunning) { Start-FleetTask $task }
         Wait-FleetTask $task $exe
@@ -539,7 +543,7 @@ function Uninstall-Fleet([string]$What, [bool]$DoPurge) {
             Remove-OurFolder $cfg.AgentData 'FleetAgent' @('agent.token', 'hub.json', 'miners')
             Remove-MachineEnv 'FLEET_AGENT_DATA'
         } else {
-            Say "Kept your data in $($cfg.AgentData) (miners, logs, pairing). Add -Purge to delete it."
+            Say "Kept your data in $($cfg.AgentData) (miners, logs, pairing, and the saved plan plan.json that a reinstalled agent starts mining again). Add -Purge to delete it."
         }
         Say "Also remove this rig on the hub's dashboard, so its key stops working there."
     } else {

@@ -164,8 +164,8 @@ async function refreshRunning() {
   for (const rm of (list || [])) {
     const tr = document.createElement("tr");
     cell(tr, rm.miner);
-    cell(tr, rm.pid);
-    cell(tr, rm.alive);
+    cell(tr, rm.pid || "-");
+    cell(tr, rm.planned ? "waiting to start again" : rm.alive);
     const td = document.createElement("td");
     const btn = document.createElement("button");
     btn.type = "button";
