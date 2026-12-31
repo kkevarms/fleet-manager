@@ -103,7 +103,13 @@
       </div>
     </div>
     <div id="addStep2" class="hidden">
-      <p>On the rig, open a terminal (PowerShell on Windows) and run:</p>
+      <p>What is on the rig?</p>
+      <div class="seg" role="group" aria-label="What is on the rig">
+        <button type="button" id="addLinux" aria-pressed="true">Linux</button>
+        <button type="button" id="addWindows" aria-pressed="false">Windows</button>
+        <button type="button" id="addManual" aria-pressed="false">Agent already installed</button>
+      </div>
+      <p class="hint" id="addHow"></p>
       <div class="copybox">
         <input id="addCommand" readonly aria-label="Join command" class="mono">
         <button id="addCopy" type="button">Copy</button>

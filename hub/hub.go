@@ -43,6 +43,7 @@ type hub struct {
 	guard       *throttle // setup and sign-in guesses
 	joinGuard   *throttle // join-code guesses
 	advertise   string    // https://host:port that rigs and the join code use
+	installBase string    // where the rig installers are downloaded from (https://, no trailing slash)
 	fingerprint string
 	static      http.Handler
 	now         func() time.Time
@@ -87,6 +88,7 @@ func newHub(st *store, advertise, fingerprint string) (*hub, error) {
 		guard:       newThrottle(),
 		joinGuard:   newThrottle(),
 		advertise:   advertise,
+		installBase: defaultInstallBase(),
 		fingerprint: fingerprint,
 		static:      http.FileServer(http.FS(webFS)),
 		now:         time.Now,

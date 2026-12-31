@@ -27,6 +27,7 @@ const usage = `fleet-agent: rig agent
   fleet-agent token       print the access token the web page and API need
   fleet-agent token rotate
                           replace the token; the old one stops working at once
+  fleet-agent version     show which version this is
   fleet-agent help        show this text
 
 Run "join", "leave" and "token" as the same user, with the same
@@ -62,6 +63,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("usage: fleet-agent leave")
 		}
 		return leaveCmd(stdout)
+	case "version", "--version":
+		if len(args) != 0 {
+			return fmt.Errorf("usage: fleet-agent version")
+		}
+		fmt.Fprintf(stdout, "fleet-agent %s\n", Version)
+		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
