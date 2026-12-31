@@ -273,3 +273,13 @@ func TestRealAgentRefusesAnOpenDataFolder(t *testing.T) {
 		t.Errorf("the agent started on a world-writable data folder: %v\n%s", err, out)
 	}
 }
+
+func TestVersionCommand(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := run([]string{"version"}, &out, &errOut); err != nil || out.String() != "fleet-agent "+Version+"\n" {
+		t.Fatalf("version: %q, %v", out.String(), err)
+	}
+	if err := run([]string{"version", "extra"}, &out, &errOut); err == nil {
+		t.Fatal("version took an argument")
+	}
+}

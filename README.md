@@ -8,27 +8,43 @@ a public product, not just a personal tool.
 
 The **hub** is the dashboard you open in a browser. It runs on any one computer
 on your network (it does not need a GPU). Each mining computer runs the
-**agent** and joins the hub with a short code.
+**agent** and joins the hub with a short code. One line sets each of them up.
 
-1. On the hub computer, start it and note the **setup code** it prints:
+1. **On the hub computer**, run the installer. On Linux (in a terminal):
    ```
-   fleet-hub
+   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/kkevarms/fleet-manager/releases/latest/download/install.sh | sudo sh -s -- hub
    ```
-   Open the address it prints. Your browser warns once about the certificate
-   (the hub made it for itself); continue, enter the setup code, and choose a
-   password.
-2. In the dashboard press **Add a rig**. It shows a command like
-   `fleet-agent join FM1.eyJ2…`.
-3. On the mining computer, put the miner program in its folder under the agent's
-   data folder (if it is missing, the dashboard shows the exact path), run that
-   command, then start the agent: `fleet-agent`.
+   On Windows, open PowerShell as Administrator and run:
+   ```
+   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://github.com/kkevarms/fleet-manager/releases/latest/download/install.ps1'))) hub
+   ```
+   It installs the hub, starts it, and prints the address and a **setup code**.
+   Open the address. Your browser warns once about the certificate (the hub made
+   it for itself); continue, enter the setup code, and choose a password.
+2. In the dashboard press **Add a rig**, pick **Linux** or **Windows**, and copy
+   the line it shows. It already contains a join code.
+3. **On each mining computer**, paste that line (with `sudo` on Linux it asks for
+   your password once; on Windows use PowerShell as Administrator). It installs
+   the agent, starts it, and pairs it with your hub. Put the miner program in its
+   folder under the agent's data folder (if it is missing, the dashboard shows
+   the exact path).
 4. The rig appears in the dashboard within a few seconds, with a short pairing
-   code. Check that it matches the one the `join` command printed, press
-   **Accept**, then **Set up mining**. That is it.
+   code. Check that it matches the one the installer printed, press **Accept**,
+   then **Set up mining**. That is it.
 
-Windows and Linux use the same commands (`fleet-agent.exe` on Windows). A
-one-line installer that also sets up the service is the next step on the
-roadmap; until then the two programs are run by hand.
+To update later, run the installer again (the first line above for the hub, and
+on a rig `curl ... install.sh | sudo sh -s -- agent` without a code; the
+dashboard's line is pinned to the hub's own version, so use a fresh one from an
+updated hub, or the newest release as in the first line). Your settings and data
+stay. Prefer to read the script before running it? Download `install.sh` (or
+`install.ps1`) from the [releases page](https://github.com/kkevarms/fleet-manager/releases),
+open it, then run `sudo sh install.sh hub`. On Windows, in PowerShell as
+Administrator: `Unblock-File .\install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1 hub`.
+More in [Installing](#installing).
+
+By hand, without the installer: build the two programs (see [Build](#build)), run
+`fleet-hub`, press **Add a rig**, tick **The agent is already installed on this
+computer**, and run the command it shows on the rig, then start `fleet-agent`.
 
 ## Status
 
@@ -80,10 +96,12 @@ scripts and configs — never invented syntax.
   no real frontend has been built against the mockup's design yet.
 - No profile-upload or coin-shape-derivation UI — the Go APIs
   (`Registry.LoadDir`, `DeriveShape`) exist, nothing calls them yet.
-- No checksum verification on self-updated miner binaries, and no installer:
-  miners are placed in their folder by hand for now.
-- No installer or service setup yet; no hosted relay (the protocol is built so
-  one is just a hub at another address, see Hub security model).
+- No checksum verification on self-updated miner binaries, and no miner
+  download: miners are placed in their folder by hand for now.
+- No hosted relay (the protocol is built so one is just a hub at another
+  address, see Hub security model).
+- A miner does not start again by itself after a reboot or an agent update: the
+  agent does not remember the plan. Start mining again from the dashboard.
 - The hub shows live status and runs three commands. History, alerts,
   profitability and overclock presets are not built.
 
@@ -150,8 +168,8 @@ Known gaps (each one is on the roadmap, not hidden):
   tested on a real Windows machine yet.
 - A miner the agent started keeps running if you stop the agent by hand, and a
   restarted agent does not find it again (as a systemd service the miners stop
-  with the agent). Supervising and re-adopting miners comes with the service
-  installer.
+  with the agent). Supervising and re-adopting miners is not built yet, and the
+  installer does not do it.
 
 ## Hub security model
 
@@ -236,8 +254,8 @@ Known gaps:
   people behind one shared address (an office) share one throttle.
 - The agent only stops miners it started itself. One you started by hand, or
   one that was running before the agent last restarted, keeps running when the
-  dashboard says Stop; the result says so. Supervising miners comes with the
-  service installer.
+  dashboard says Stop; the result says so. Supervising miners is not built yet,
+  and the installer does not do it.
 - The agent's memory of finished commands is in RAM, so a restarted agent may
   run a repeated command again once; the hub's rules above keep that rare.
 - The certificate lasts ten years and is not rotated. If it is replaced, rigs
@@ -246,6 +264,104 @@ Known gaps:
   farm, not for hundreds of rigs. Sessions and queued commands are lost when the
   hub restarts (rigs keep mining and reconnect by themselves).
 - One administrator, no roles. Not tested on Windows hardware yet.
+
+## Installing
+
+`install/install.sh` (Linux) and `install/install.ps1` (Windows) are the
+installers behind the one-line commands. A release (a version tag such as
+`v0.2.0`, built by `.github/workflows/release.yml`) publishes, for 64-bit
+Intel/AMD Linux and Windows and for 64-bit ARM Linux, the two programs, both
+installers stamped with that version, and a `SHA256SUMS` file. Nothing can be
+downloaded until the first tag is pushed.
+
+What each installer does, and no more:
+
+- Downloads the program for this computer and **checks it against `SHA256SUMS`**.
+  A mismatch, a missing or doubled entry, or a program that will not run stops it
+  before anything is installed. The installer and the programs come from the
+  same release, so they always match; a hub's "Add a rig" line pins the hub's own
+  version for the same reason. Both files come from the project's GitHub
+  release over HTTPS, so the checksum protects against a damaged or swapped
+  download, not against a release published by someone who controls the
+  project's repository.
+- **Linux.** Installs `fleet-agent` into `/usr/local/bin`, runs it as a systemd
+  service as root (it has to control the GPUs), and keeps its data in
+  `/var/lib/fleet-agent`. The hub is different: it listens on your network, so it
+  runs as its own user, `fleet-hub`, with no rights and a locked-down service
+  (`ProtectSystem=strict`, no capabilities, can write only
+  `/var/lib/fleet-hub`). Its program is root's, in
+  `/usr/local/libexec/fleet-manager`, and `fleet-hub` in `/usr/local/bin` is a
+  small script that runs the hub's own commands as that user, so
+  `sudo fleet-hub reset-password` just works. Optional settings go in
+  `/etc/fleet-manager/agent.env` or `hub.env`, which updates never overwrite;
+  the service files themselves are written back the way the installer makes them
+  each time it runs, so use those settings files or `systemctl edit` for your own
+  changes. The installer sets its own umask, so folders come out the same
+  whatever the root shell's umask is. If the hub was run by hand as root before,
+  its data is handed to the `fleet-hub` user. Miner programs go in
+  `/var/lib/fleet-agent/miners/<miner name>/` (use sudo; the dashboard shows the
+  exact path).
+- **Windows.** Installs to `C:\Program Files\FleetManager`, keeps data in
+  `C:\ProgramData\FleetAgent` or `FleetHub` (the agent's folder is open only to
+  Administrators and SYSTEM; the hub's also lets LOCAL SERVICE, the account the
+  hub runs as, change it), and starts the programs at boot as scheduled tasks:
+  the agent as SYSTEM, the hub as LOCAL SERVICE with a firewall rule for the
+  private network only. It sets the machine-wide settings `FLEET_AGENT_DATA` and
+  `FLEET_HUB_DATA` so the tasks and the commands you run later find the same
+  data; if a task does not pick the setting up at once, the installer says so,
+  and one restart of Windows fixes it. It does not change your PATH, so run the
+  programs by their full path. To run the one-liner from a script, add
+  `; exit $LASTEXITCODE` after it, so a failure is the script's exit code.
+- Running it again updates in place and restarts the service only if something
+  changed. **Restarting the agent stops a miner it started** (the service owns
+  its processes); the installer says so, and mining has to be started again from
+  the dashboard.
+- `--join` pairs a rig, also one that is paired already: that is how a rig the
+  hub has forgotten (removed, or its hub rebuilt) gets back in, with a new code
+  from **Add a rig**. The old pairing is replaced; remove the rig on the old hub
+  too. If the code does not work (it was used or has expired), the rig keeps the
+  pairing it had.
+- Uninstall: `install.sh uninstall agent|hub` (`install.ps1 uninstall agent|hub`)
+  removes the program and service and keeps your data, your settings file and
+  (the hub) its user; add `--purge` (`-Purge`) to delete them too. It deletes
+  only a folder with the expected name that holds a file the program made, and
+  never one reached through `..`. Without the file, pipe the installer in the
+  way you installed it: `curl ... install.sh | sudo sh -s -- uninstall agent`
+  (on Windows add `uninstall agent` after the one-liner instead of `agent`).
+- `--no-service` (`-NoService`) installs the program and does not set up a
+  service or start anything. (On Linux the hub still gets its own user, its data
+  folder and the `fleet-hub` command.)
+- The hub's `FLEET_INSTALL_BASE` setting changes only where the installer
+  *script* in the dashboard's line comes from. The programs it downloads still
+  come from the project's GitHub release unless `FLEET_BASE_URL` is set on the
+  rig.
+- Every path and name that reaches a service file or a command (including
+  `FLEET_*` settings, `--join` and `--version`) is limited to plain characters
+  and checked first. The whole Linux script is one function started by its last
+  line, so a download that is cut short does nothing (the Windows script works
+  the same way). As root, the Linux installer only runs an installed program to
+  ask its version when that program, and its folder, can be changed by root alone.
+
+Tested by `go test ./install`: the Linux script runs for real, as `curl | sh`
+would, against the real hub and agent (only systemd is a stand-in that starts
+the program from the unit file the installer wrote): install, pair, update,
+uninstall, tampered and malformed downloads, hostile input, a script cut short
+at every byte (under sh, and bash on a sample), strict umasks, an update that was
+cut short, a service that will not start, the download options, the exact
+service files, and dash and bash. With `FLEET_INSTALLER_TEST_USERS=1` and root
+(a CI job does this), it also creates the hub's user and checks the hub runs as
+it. The Windows script's logic runs in PowerShell 7 on
+Linux (`install/windows_harness.ps1`) with the Windows-only calls (scheduled
+tasks, `icacls`, the firewall, the registry) replaced by stand-ins. **Those calls
+have never run on Windows,** and neither have the workflows in `.github/`.
+
+Known gaps: a rig remembers the hub's address from the moment it joined, so give
+the hub computer a fixed address (a reservation on your router) or have it use a
+name (`FLEET_HUB_ADVERTISE`) before you add rigs; Linux needs systemd for the service (otherwise it installs the
+program and says how to start it); no macOS, no 32-bit or Windows-on-ARM
+builds; the agent on Windows writes no log file when started at boot (if it does
+not stay running the installer runs it in front of you and shows why); Windows
+Defender may delete miners (the installer prints the folder to exclude).
 
 ## Build
 

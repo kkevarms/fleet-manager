@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kkevarms/fleet-manager/internal/buildinfo"
 	"github.com/kkevarms/fleet-manager/internal/fsperm"
 )
 
@@ -29,6 +30,8 @@ const usage = `fleet-hub: the dashboard for your mining rigs
   fleet-hub setup-code      make a new setup code (only before a password is set)
   fleet-hub reset-password  forget the dashboard password and make a new setup code
   fleet-hub fingerprint     show the certificate fingerprint rigs will check
+  fleet-hub url             show the address of the dashboard
+  fleet-hub version         show which version this is
   fleet-hub help            show this text
 
 Settings (environment):
@@ -36,6 +39,8 @@ Settings (environment):
   FLEET_HUB_ADVERTISE  the name or IP rigs should use to reach this computer
                        (default: this computer's address on your network)
   FLEET_HUB_DATA       data folder (hub.json, certificate)
+  FLEET_INSTALL_BASE   where the "Add a rig" command downloads the rig installer
+                       from (default: this version's GitHub release)
 
 The dashboard is served over HTTPS with a certificate the hub makes for itself,
 so your browser shows a one-time warning. Rigs do not rely on that warning: the
@@ -67,6 +72,11 @@ func run(args []string, stdout io.Writer) error {
 		return setupCodeCmd(stdout, true)
 	case "fingerprint":
 		return fingerprintCmd(stdout)
+	case "url":
+		return urlCmd(stdout)
+	case "version", "--version":
+		fmt.Fprintf(stdout, "fleet-hub %s\n", buildinfo.Version)
+		return nil
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -193,6 +203,21 @@ func setupCodeCmd(stdout io.Writer, reset bool) error {
 	return errors.New("the running hub kept overwriting this change; stop fleet-hub, run this again, then start it")
 }
 
+// urlCmd prints the address the dashboard is reached at, worked out the same
+// way the running hub does it, so the installer can tell you where to go.
+func urlCmd(stdout io.Writer) error {
+	listen := os.Getenv("FLEET_HUB_ADDR")
+	if listen == "" {
+		listen = defaultListen
+	}
+	advertise, _, err := advertiseHost(listen)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, advertise)
+	return nil
+}
+
 func fingerprintCmd(stdout io.Writer) error {
 	dir, err := dataDir()
 	if err != nil {
@@ -239,6 +264,10 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	base, err := installBase(os.Getenv("FLEET_INSTALL_BASE"))
+	if err != nil {
+		return err
+	}
 	cert, fp, err := loadOrCreateTLS(dir, []string{host})
 	if err != nil {
 		return err
@@ -247,17 +276,22 @@ func serve(stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	code, err := ensureSetupCode(st)
-	if err != nil {
-		return err
-	}
 	hb, err := newHub(st, advertise, fp)
 	if err != nil {
 		return err
 	}
+	hb.installBase = base
 
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
+		return err
+	}
+	// The setup code is made last: it is only shown on the start that makes it, so
+	// a start that fails before this point (a bad setting, a port already in use)
+	// must not use it up.
+	code, err := ensureSetupCode(st)
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	srv := &http.Server{

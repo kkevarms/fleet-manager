@@ -276,11 +276,15 @@ func (h *hub) handleNewEnrollment(w http.ResponseWriter, r *http.Request) {
 	}
 	code := proto.JoinCode{V: 1, Hub: h.advertise, FP: h.fingerprint, Token: token}.Encode()
 	h.audit(r, "made a join code for %d rig(s), valid %d minutes", req.Uses, req.Minutes)
+	linux, windows, pairLinux, pairWindows := joinCommands(h.installBase, code)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"code":    code,
-		"expires": exp,
-		"uses":    req.Uses,
-		"command": "fleet-agent join " + code,
+		"code":                 code,
+		"expires":              exp,
+		"uses":                 req.Uses,
+		"command":              linux,
+		"command_windows":      windows,
+		"command_pair":         pairLinux,
+		"command_pair_windows": pairWindows,
 	})
 }
 

@@ -21,13 +21,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kkevarms/fleet-manager/internal/buildinfo"
 	"github.com/kkevarms/fleet-manager/internal/fsperm"
 	"github.com/kkevarms/fleet-manager/internal/httpx"
 	"github.com/kkevarms/fleet-manager/internal/proto"
 )
 
-// Version is what this agent reports to the hub.
-const Version = "0.1.0"
+// Version is what this agent reports to the hub. Release builds stamp it.
+var Version = buildinfo.Version
 
 // ---- the saved pairing ---------------------------------------------------------
 
