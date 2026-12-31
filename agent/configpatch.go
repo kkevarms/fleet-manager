@@ -43,6 +43,8 @@ func patchJSONFile(path string, patch map[string]string) error {
 	if err != nil {
 		return fmt.Errorf("reading config %s: %w", path, err)
 	}
+	// .NET tools (qli, Jetski) and Windows editors often save a UTF-8 BOM.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 
 	// UseNumber keeps numbers exactly as written instead of round-tripping
 	// them through float64.
@@ -50,13 +52,13 @@ func patchJSONFile(path string, patch map[string]string) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(&doc); err != nil {
-		return fmt.Errorf("parsing config %s: %w", path, err)
+		return unprocessable("%s is not valid JSON (comments and trailing commas are not allowed, and the agent will not guess): %v", path, err)
 	}
 	if doc == nil {
-		return fmt.Errorf("parsing config %s: top level is not a JSON object", path)
+		return unprocessable("%s: the top level is not a JSON object", path)
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return fmt.Errorf("parsing config %s: unexpected data after the JSON object", path)
+		return unprocessable("%s: unexpected data after the JSON object", path)
 	}
 	for dottedKey, value := range patch {
 		if err := setDotted(doc, dottedKey, value); err != nil {
@@ -118,7 +120,7 @@ func setDotted(doc map[string]interface{}, dottedKey, value string) error {
 		}
 		nextMap, ok := next.(map[string]interface{})
 		if !ok {
-			return fmt.Errorf("key %q: expected an object at %q, found %T", dottedKey, part, next)
+			return unprocessable("cannot set %q: %q is not an object in this config (it holds %v)", dottedKey, part, next)
 		}
 		cur = nextMap
 	}

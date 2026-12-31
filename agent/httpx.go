@@ -26,6 +26,12 @@ func badRequest(format string, a ...any) error {
 	return &userError{http.StatusBadRequest, fmt.Sprintf(format, a...)}
 }
 
+// unprocessable is for input that is well-formed but cannot be acted on, for
+// example a config file that is not valid JSON.
+func unprocessable(format string, a ...any) error {
+	return &userError{http.StatusUnprocessableEntity, fmt.Sprintf(format, a...)}
+}
+
 func conflict(format string, a ...any) error {
 	return &userError{http.StatusConflict, fmt.Sprintf(format, a...)}
 }

@@ -24,6 +24,9 @@ const usage = `fleet-agent: rig agent
   fleet-agent token       print the access token the web page and API need
   fleet-agent token rotate
                           replace the token; the old one stops working at once
+
+Run "token" as the same user, with the same FLEET_AGENT_DATA, as the agent
+itself (for a system service that usually means: sudo fleet-agent token).
   fleet-agent help        show this text
 
 Settings (environment):
@@ -32,13 +35,13 @@ Settings (environment):
 `
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "fleet-agent:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdout io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) error {
 	cmd := "run"
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
@@ -47,7 +50,7 @@ func run(args []string, stdout io.Writer) error {
 	case "run":
 		return serve(stdout)
 	case "token":
-		return tokenCmd(args, stdout)
+		return tokenCmd(args, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -65,28 +68,45 @@ func openLayout() (dataLayout, error) {
 	return layout, layout.prepare()
 }
 
-func tokenCmd(args []string, stdout io.Writer) error {
-	layout, err := openLayout()
-	if err != nil {
-		return err
-	}
+// tokenCmd prints or rotates the token of the agent that uses this data folder.
+// It never creates one: a token made in a folder no agent uses would be
+// rejected by the real agent, and rotating it would revoke nothing.
+func tokenCmd(args []string, stdout, stderr io.Writer) error {
+	rotate := false
 	switch {
 	case len(args) == 0:
-		tok, _, err := ensureToken(layout.TokenFile)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, tok)
 	case len(args) == 1 && args[0] == "rotate":
-		tok, err := rotateToken(layout.TokenFile)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, tok)
-		fmt.Fprintln(os.Stderr, "New token written. The old one no longer works; sign in again with this one.")
+		rotate = true
 	default:
 		return fmt.Errorf("usage: fleet-agent token [rotate]")
 	}
+	root, err := defaultDataDir()
+	if err != nil {
+		return err
+	}
+	layout := newLayout(root)
+	if _, err := os.Stat(layout.TokenFile); err != nil {
+		hint := "The agent creates its token the first time it starts; start it once, then run this again."
+		if os.Geteuid() != 0 {
+			if _, serr := os.Stat("/var/lib/fleet-agent"); serr == nil {
+				hint = "A system-wide agent keeps its data in /var/lib/fleet-agent; try: sudo fleet-agent token"
+			}
+		}
+		return fmt.Errorf("no access token at %s.\n%s\nTo look in another folder, set FLEET_AGENT_DATA.", layout.TokenFile, hint)
+	}
+	var tok string
+	if rotate {
+		if tok, err = rotateToken(layout.TokenFile); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "Replaced the token in %s. The old one stopped working at once; sign in again with this one.\n", layout.TokenFile)
+	} else {
+		if tok, err = readToken(layout.TokenFile); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "Token from %s\n", layout.TokenFile)
+	}
+	fmt.Fprintln(stdout, tok)
 	return nil
 }
 
@@ -147,9 +167,14 @@ func serve(stdout io.Writer) error {
 		log.Printf("WARNING: listening beyond this machine over plain HTTP. The access token and everything you send cross the network unencrypted. Use it only on a network you trust, or keep the default %s and reach the agent through an SSH tunnel.", defaultAddr)
 	}
 	if isTerminal(os.Stdout) {
-		fmt.Fprintf(stdout, "\nSign in: http://%s/#token=%s\n(or run `fleet-agent token` any time)\n\n", signInHost(ln.Addr().String()), token)
+		fmt.Fprintf(stdout, "\nOpen http://%s/ in a browser and paste the access token to sign in.\n", signInHost(ln.Addr().String()))
+		if created {
+			fmt.Fprintf(stdout, "Access token (shown once here; `fleet-agent token` prints it again):\n\n  %s\n\n", token)
+		} else {
+			fmt.Fprintf(stdout, "Run `fleet-agent token` in another terminal to see the access token.\n\n")
+		}
 	} else {
-		log.Printf("run `fleet-agent token` on this machine to see the access token")
+		log.Printf("run `fleet-agent token` as the user running this agent to see the access token")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

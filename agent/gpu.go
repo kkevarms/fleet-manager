@@ -1,12 +1,15 @@
 package main
 
 import (
-	"errors"
+	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type GPU struct {
@@ -31,19 +34,68 @@ type Command struct {
 	Watts    int    `json:"watts"`
 }
 
+// smiTimeout bounds every nvidia-smi call. A wedged driver makes the tool hang
+// forever; without a limit each poll would leave another stuck process behind.
+const smiTimeout = 10 * time.Second
+
+// smiMu runs nvidia-smi one call at a time (it does not like to be hit in
+// parallel, and it keeps a hung one from multiplying).
+var smiMu sync.Mutex
+
 // runSMI runs nvidia-smi and returns its stdout. It is a variable so tests can
 // stand in for the real tool. Arguments are always separate argv entries, never
-// a shell string.
+// a shell string. On failure the error carries what nvidia-smi said (it
+// reports some errors on stdout, some on stderr).
 var runSMI = func(args ...string) ([]byte, error) {
-	out, err := exec.Command("nvidia-smi", args...).Output()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-		return out, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+	smiMu.Lock()
+	defer smiMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), smiTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "nvidia-smi", args...)
+	cmd.WaitDelay = 2 * time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.Bytes(), nil
 	}
-	return out, err
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("nvidia-smi did not answer within %s", smiTimeout)
+	}
+	msg := strings.TrimSpace(stderr.String())
+	if msg == "" {
+		msg = strings.TrimSpace(stdout.String())
+	}
+	if msg != "" {
+		err = fmt.Errorf("%w: %s", err, msg)
+	}
+	return stdout.Bytes(), err
 }
 
+// gpuCacheTTL lets several browsers (or one slow poll after another) share one
+// nvidia-smi call, and stops a broken driver being retried on every request.
+var gpuCacheTTL = 1500 * time.Millisecond
+
+var gpuCache struct {
+	sync.Mutex
+	at   time.Time
+	gpus []GPU
+	err  error
+}
+
+// collectGPUs returns the current GPU readings, at most gpuCacheTTL old.
 func collectGPUs() ([]GPU, error) {
+	gpuCache.Lock()
+	defer gpuCache.Unlock()
+	if !gpuCache.at.IsZero() && time.Since(gpuCache.at) < gpuCacheTTL {
+		return gpuCache.gpus, gpuCache.err
+	}
+	gpus, err := queryGPUs()
+	gpuCache.at, gpuCache.gpus, gpuCache.err = time.Now(), gpus, err
+	return gpus, err
+}
+
+func queryGPUs() ([]GPU, error) {
 	out, err := runSMI(
 		"--query-gpu=index,name,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,utilization.gpu",
 		"--format=csv,noheader,nounits")
@@ -124,5 +176,9 @@ func setPowerLimit(gpuIndex, watts int) error {
 	if _, err := runSMI("-i", strconv.Itoa(gpuIndex), "-pl", strconv.Itoa(watts)); err != nil {
 		return fmt.Errorf("set power limit failed: %w", err)
 	}
+	// make the next status read show the new limit
+	gpuCache.Lock()
+	gpuCache.at = time.Time{}
+	gpuCache.Unlock()
 	return nil
 }

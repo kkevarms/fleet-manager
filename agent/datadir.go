@@ -60,15 +60,18 @@ func newLayout(root string) dataLayout {
 }
 
 // prepare creates the tree with private permissions and refuses to carry on if
-// the root is already writable by other users: anything in it ends up being
-// executed with the agent's privileges.
+// any of its folders belongs to another user or can be written by one:
+// anything in them ends up being executed with the agent's privileges.
 func (l dataLayout) prepare() error {
 	for _, d := range []string{l.Root, l.MinersDir, l.LogsDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return fmt.Errorf("creating %s: %w", d, err)
 		}
+		if err := checkPrivateDir(d); err != nil {
+			return err
+		}
 	}
-	return checkPrivateDir(l.Root)
+	return nil
 }
 
 // minerPaths are the only filesystem locations a miner profile can reach.

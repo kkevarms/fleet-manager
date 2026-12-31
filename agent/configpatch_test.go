@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -150,5 +152,57 @@ func TestPatchJSONFileLeavesAnUnusableFileUntouched(t *testing.T) {
 	}
 	if err := patchJSONFile(dir, map[string]string{"a": "b"}); err == nil {
 		t.Error("a directory should be an error")
+	}
+}
+
+// The mode a config already has is kept, whatever the temp file started as.
+func TestPatchJSONFileKeepsTheExistingMode(t *testing.T) {
+	skipOnWindows(t)
+	dir := t.TempDir()
+	for _, mode := range []os.FileMode{0o600, 0o640, 0o644, 0o664} {
+		path := filepath.Join(dir, fmt.Sprintf("c%o.json", mode))
+		if err := os.WriteFile(path, []byte(`{}`), mode); err != nil {
+			t.Fatal(err)
+		}
+		os.Chmod(path, mode)
+		if err := patchJSONFile(path, map[string]string{"a": "b"}); err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != mode {
+			t.Errorf("mode %o became %o", mode, fi.Mode().Perm())
+		}
+	}
+}
+
+// Without the lock, concurrent read-modify-write cycles lose updates.
+func TestPatchJSONFileConcurrentPatchesAllLand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const n = 24
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- patchJSONFile(path, map[string]string{fmt.Sprintf("k%d", i): "v"})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := os.ReadFile(path)
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("file corrupted: %v\n%s", err, data)
+	}
+	if len(doc) != n {
+		t.Errorf("%d of %d concurrent updates survived", len(doc), n)
 	}
 }

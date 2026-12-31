@@ -133,6 +133,7 @@ type tokenStore struct {
 	info os.FileInfo
 	sum  [sha256.Size]byte
 	ok   bool
+	err  error // why the file could not be used, for the log
 }
 
 func newTokenStore(path string) *tokenStore { return &tokenStore{path: path} }
@@ -142,19 +143,27 @@ func (t *tokenStore) current() ([sha256.Size]byte, bool) {
 	defer t.mu.Unlock()
 	info, err := os.Stat(t.path)
 	if err != nil {
-		t.info, t.ok = nil, false
+		t.info, t.ok, t.err = nil, false, err
 		return [sha256.Size]byte{}, false
 	}
 	if t.info == nil || !os.SameFile(t.info, info) || !t.info.ModTime().Equal(info.ModTime()) || t.info.Size() != info.Size() {
 		tok, err := readToken(t.path)
 		if err != nil {
-			t.info, t.ok = nil, false
+			t.info, t.ok, t.err = nil, false, err
 			return [sha256.Size]byte{}, false
 		}
 		t.sum = sha256.Sum256([]byte(tok))
-		t.info, t.ok = info, true
+		t.info, t.ok, t.err = info, true, nil
 	}
 	return t.sum, t.ok
+}
+
+// problem returns why the token file could not be used on the last check, or
+// nil if it is fine.
+func (t *tokenStore) problem() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.err
 }
 
 // valid reports whether presented is the current token. Comparing digests keeps

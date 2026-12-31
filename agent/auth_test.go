@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"log"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Every endpoint that can read or change the rig, plus paths that do not exist.
@@ -45,9 +50,12 @@ func TestEveryRouteRequiresToken(t *testing.T) {
 			if code, _, _ := e.do(rt.method, rt.path, body, reqOpts{token: "not-the-token"}); code != http.StatusUnauthorized {
 				t.Errorf("wrong token: got %d, want 401", code)
 			}
-			// a different scheme carrying the right secret
-			if code, _, _ := e.do(rt.method, rt.path, body, reqOpts{token: e.token, scheme: "Basic"}); code != http.StatusUnauthorized {
-				t.Errorf("Basic scheme: got %d, want 401", code)
+			// other schemes carrying the right secret, including ones exactly as
+			// long as "Bearer" so that only the scheme check can reject them
+			for _, scheme := range []string{"Basic", "Bearex", "Token", "Bearer:", "Digest"} {
+				if code, _, _ := e.do(rt.method, rt.path, body, reqOpts{token: e.token, scheme: scheme}); code != http.StatusUnauthorized {
+					t.Errorf("%s scheme: got %d, want 401", scheme, code)
+				}
 			}
 			// the token in the URL must never work
 			if code, _, _ := e.do(rt.method, rt.path, body, reqOpts{query: "token=" + e.token}); code != http.StatusUnauthorized {
@@ -145,5 +153,81 @@ func TestBearerSchemeIsCaseInsensitiveButTokenExact(t *testing.T) {
 	}
 	if code, _, _ := e.do("GET", "/profiles", nil, reqOpts{token: e.token[:len(e.token)-1]}); code != http.StatusUnauthorized {
 		t.Errorf("token missing a char: %d, want 401", code)
+	}
+}
+
+// Anything in the URL is attacker-controlled before authentication. A newline
+// in the path must not be able to forge a following log line.
+func TestRejectedRequestsCannotForgeLogLines(t *testing.T) {
+	e := newTestEnv(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	e.srv.authFailures = newFailureLog()
+
+	req, _ := http.NewRequest("GET", e.ts.URL+"/x%0A2026/12/31%2000:41:59%20audit:%20from%20127.0.0.1:%20set_power_limit%20gpu=0%20watts=999%1b[2J", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("one rejected request produced %d log lines:\n%s", len(lines), buf.String())
+	}
+	if strings.Contains(buf.String(), "\x1b") {
+		t.Errorf("a raw escape character reached the log: %q", buf.String())
+	}
+	if !strings.Contains(lines[0], "auth: rejected") {
+		t.Errorf("unexpected log line: %s", lines[0])
+	}
+}
+
+func TestFailureLogIsRateLimited(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := newFailureLog()
+	f.now = func() time.Time { return now }
+	r := httptest.NewRequest("GET", "/status", nil)
+	r.RemoteAddr = "192.0.2.7:4444"
+
+	for i := 0; i < 50; i++ {
+		f.note(r, "missing or wrong token")
+	}
+	if n := strings.Count(buf.String(), "auth: rejected"); n != 1 {
+		t.Fatalf("50 failures in one interval logged %d lines, want 1:\n%s", n, buf.String())
+	}
+	now = now.Add(11 * time.Second)
+	f.note(r, "missing or wrong token")
+	if n := strings.Count(buf.String(), "auth: rejected"); n != 2 {
+		t.Fatalf("after the interval: %d lines, want 2", n)
+	}
+	if !strings.Contains(buf.String(), "49 more") {
+		t.Errorf("the second line should say how many were skipped:\n%s", buf.String())
+	}
+}
+
+func TestUnusableTokenFileIsNamedInTheLog(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	e.srv.authFailures = newFailureLog()
+
+	// someone loosens the token file's mode; the right token must stop working
+	// and the log must say why, not just "wrong token"
+	if err := os.Chmod(e.layout.TokenFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := e.do("GET", "/profiles", nil, reqOpts{token: e.token})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("got %d, want 401 while the token file is exposed", code)
+	}
+	if !strings.Contains(buf.String(), "token file cannot be used") || !strings.Contains(buf.String(), "accessible to other users") {
+		t.Errorf("log does not explain the failure: %s", buf.String())
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -203,6 +204,10 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "apply miner=%s mode=cli_args binary=%s", profile.ID, paths.Binary)
 		proc, err := startMinerProcess(profile.ID, paths.Binary, res.Args, paths.Log)
 		if err != nil {
+			var ue *userError
+			if !errors.As(err, &ue) {
+				err = conflict("cannot start %s: %v", profile.DisplayName, err)
+			}
 			writeError(w, err)
 			return
 		}

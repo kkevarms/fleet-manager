@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 )
@@ -22,7 +23,7 @@ type testEnv struct {
 // newTestEnv starts the real handler over a throwaway data directory.
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	layout := newLayout(t.TempDir())
+	layout := newLayout(privateTempDir(t))
 	if err := layout.prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,4 +115,19 @@ func (e *testEnv) fakeMiner(id, binary, script string) string {
 		e.t.Fatal(err)
 	}
 	return path
+}
+
+// privateTempDir is a data folder in the shape the agent insists on. t.TempDir()
+// makes its folder 0777 minus the umask, so under a loose umask (002 on stock
+// Ubuntu) it would be refused as writable by others.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

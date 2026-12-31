@@ -157,8 +157,32 @@ func TestApplyExplainsAMissingOrUnsafeMiner(t *testing.T) {
 	if err := os.Chmod(path, 0o757); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := e.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusConflict || !strings.Contains(string(body), "writable by every user") {
+	if code, body := e.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusConflict || !strings.Contains(string(body), "writable by other users") {
 		t.Errorf("world-writable miner: %d %s", code, body)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// the folder it sits in matters as much as the file
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusConflict || !strings.Contains(string(body), "writable by other users") {
+		t.Errorf("world-writable miner folder: %d %s", code, body)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// a file that is not a program at all: a clear 409, not a 500
+	garbage := filepath.Join(dir, "wildrig-multi")
+	if err := os.WriteFile(garbage, []byte("\x00\x01 not a program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.authed("POST", "/flightsheet/apply", wildrigSheet()); code != http.StatusConflict || !strings.Contains(string(body), "cannot start") {
+		t.Errorf("unrunnable miner: %d %s, want 409 'cannot start'", code, body)
 	}
 
 	// a directory in place of the binary
@@ -290,5 +314,97 @@ func TestRequestBodyRules(t *testing.T) {
 	// a wrong content type must not get past auth-free either
 	if code, _, _ := e.do("POST", "/flightsheet/apply", nil, reqOpts{rawBody: []byte(good), contentType: "text/plain"}); code != http.StatusUnauthorized {
 		t.Errorf("no token + text/plain: %d, want 401", code)
+	}
+}
+
+// A blank field the profile always uses would be written over a working config
+// (the UI sends every field, blank or not) or passed to the miner as "".
+func TestApplyRefusesBlankFieldsTheProfileNeeds(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	cfg := filepath.Join(e.layout.MinersDir, "jetski", "appsettings.json")
+	original := `{"pool":{"wallet":"MYWALLET","url":"stratum+tcp://real.pool:1","alias":"old"}}`
+	if err := os.WriteFile(cfg, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body := e.authed("POST", "/flightsheet/apply", map[string]any{"miner": "jetski", "worker": "newname"})
+	if code != http.StatusUnprocessableEntity || !strings.Contains(string(body), "needs") {
+		t.Errorf("jetski with only a worker: %d %s, want 422 saying what is missing", code, body)
+	}
+	if data, _ := os.ReadFile(cfg); string(data) != original {
+		t.Errorf("config was modified by a refused request: %s", data)
+	}
+
+	e.fakeMiner("onezero", "onezerominer", "exit 0")
+	if code, body := e.authed("POST", "/flightsheet/apply", map[string]any{"miner": "onezero"}); code != http.StatusUnprocessableEntity {
+		t.Errorf("onezero with nothing: %d %s, want 422", code, body)
+	}
+	if running := listRunningMiners(); len(running) > 0 {
+		for _, rm := range running {
+			if rm.Miner == "onezero" {
+				t.Errorf("onezero was launched with empty arguments: %+v", rm)
+			}
+		}
+	}
+	// the optional secondary wallet really is optional
+	if code, body := e.authed("POST", "/flightsheet/render", wildrigSheet()); code != http.StatusOK {
+		t.Errorf("wildrig without a secondary wallet: %d %s", code, body)
+	}
+}
+
+func TestApplyAcceptsConfigsWithABOMAndExplainsInvalidOnes(t *testing.T) {
+	e := newTestEnv(t)
+	cfg := filepath.Join(e.layout.MinersDir, "jetski", "appsettings.json")
+	sheet := map[string]any{"miner": "jetski", "pool_url": "wss://p/ws", "worker": "w", "wallet": map[string]string{"primary": qubicAddr}}
+
+	if err := os.WriteFile(cfg, []byte("\xef\xbb\xbf{\"pool\":{}}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.authed("POST", "/flightsheet/apply", sheet); code != http.StatusOK {
+		t.Errorf("config with a BOM: %d %s", code, body)
+	}
+
+	commented := "{\n  // pool settings\n  \"pool\": {},\n}"
+	if err := os.WriteFile(cfg, []byte(commented), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, body := e.authed("POST", "/flightsheet/apply", sheet)
+	if code != http.StatusUnprocessableEntity || !strings.Contains(string(body), "not valid JSON") {
+		t.Errorf("config with comments: %d %s, want 422 explaining it", code, body)
+	}
+	if data, _ := os.ReadFile(cfg); string(data) != commented {
+		t.Error("an unusable config was modified")
+	}
+}
+
+// Some future profile might put a secret on the command line; the response
+// must not echo it back either.
+func TestApplyRedactsSecretsInLaunchArguments(t *testing.T) {
+	skipOnWindows(t)
+	e := newTestEnv(t)
+	dir := t.TempDir()
+	profile := `{"id":"argtoken","display_name":"Arg Token","invocation":"cli_args","binary":"argtoken",` +
+		`"args_template":["--user","{{.Wallet.Primary}}","--password","{{.Wallet.AccessToken}}"]}`
+	if err := os.WriteFile(filepath.Join(dir, "argtoken.json"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.srv.registry.LoadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.layout.MinersDir, "argtoken"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.fakeMiner("argtoken", "argtoken", "exec sleep 30")
+	t.Cleanup(func() { stopMinerProcess("argtoken") })
+
+	sheet := map[string]any{"miner": "argtoken", "wallet": map[string]string{"primary": "addr1", "access_token": "SECRETSECRETSECRETSECRETSECRETSECRET"}}
+	for _, ep := range []string{"/flightsheet/render", "/flightsheet/apply"} {
+		code, body := e.authed("POST", ep, sheet)
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %s", ep, code, body)
+		}
+		if strings.Contains(string(body), "SECRETSECRET") {
+			t.Errorf("%s echoed the secret: %s", ep, body)
+		}
 	}
 }

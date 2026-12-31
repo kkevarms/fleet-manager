@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,11 +79,18 @@ func renderTemplate(tmpl string, in RenderInput) (string, error) {
 }
 
 func (p MinerProfile) Render(in RenderInput) (Result, error) {
+	// A blank value the profile always uses would be written over a working
+	// config, or passed to the miner as an empty argument.
+	if p.RequiresAccessToken && in.Wallet.AccessToken == "" {
+		return Result{}, fmt.Errorf("%s requires a pool-account access token (JWT), not just a wallet address — switching pools means re-authenticating, not just swapping the wallet field", p.DisplayName)
+	}
+	for _, name := range p.RequiredInputs() {
+		if in.get(name) == "" {
+			return Result{}, fmt.Errorf("%s needs %s", p.DisplayName, name)
+		}
+	}
 	switch p.Invocation {
 	case "config_file":
-		if p.RequiresAccessToken && in.Wallet.AccessToken == "" {
-			return Result{}, fmt.Errorf("%s requires a pool-account access token (JWT), not just a wallet address — switching pools means re-authenticating, not just swapping the wallet field", p.DisplayName)
-		}
 		patch := make(map[string]string, len(p.ConfigPatchTemplate))
 		for key, tmpl := range p.ConfigPatchTemplate {
 			v, err := renderTemplate(tmpl, in)
@@ -160,33 +168,42 @@ func NewRegistry() (*Registry, error) {
 // LoadDir adds/overwrites profiles from a directory of user-uploaded JSON
 // files — this is how a miner we've never heard of, or a custom build,
 // gets onboarded without an agent code change.
+//
+// One bad file does not hide the good ones: every valid profile is loaded, and
+// the returned error (if any) lists each file that was rejected and why.
 func (r *Registry) LoadDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
+	var problems []error
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		info, err := e.Info()
+		p, err := loadProfileFile(filepath.Join(dir, e.Name()), e)
 		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() || info.Size() > maxProfileBytes {
-			return fmt.Errorf("uploaded profile %s: not a regular file under %d bytes", e.Name(), maxProfileBytes)
-		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return err
-		}
-		p, err := parseProfile(data)
-		if err != nil {
-			return fmt.Errorf("uploaded profile %s: %w", e.Name(), err)
+			problems = append(problems, fmt.Errorf("uploaded profile %s: %w", e.Name(), err))
+			continue
 		}
 		r.profiles[p.ID] = p
 	}
-	return nil
+	return errors.Join(problems...)
+}
+
+func loadProfileFile(path string, e os.DirEntry) (MinerProfile, error) {
+	info, err := e.Info()
+	if err != nil {
+		return MinerProfile{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxProfileBytes {
+		return MinerProfile{}, fmt.Errorf("not a regular file under %d bytes", maxProfileBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return MinerProfile{}, err
+	}
+	return parseProfile(data)
 }
 
 func (r *Registry) Get(id string) (MinerProfile, bool) {

@@ -118,6 +118,9 @@ func TestMinerStartsInItsOwnDirectoryWithACleanEnvironment(t *testing.T) {
 		t.Errorf("miner cwd = %q, want %q", got, dir)
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "env.txt"))
+	if !strings.Contains(string(env), "PATH=") {
+		t.Fatalf("the probe did not record its environment (so the check below would prove nothing):\n%s", env)
+	}
 	if strings.Contains(string(env), "FLEET_AGENT_") {
 		t.Errorf("agent settings leaked into the miner's environment:\n%s", env)
 	}

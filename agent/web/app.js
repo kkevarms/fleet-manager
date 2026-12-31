@@ -3,30 +3,41 @@
 const TOKEN_KEY = "fleet-agent-token";
 const $ = (id) => document.getElementById(id);
 
-// A sign-in link looks like /#token=...; keep the token, then take it out of
-// the address bar and history so it is not left lying around.
-function takeTokenFromLink() {
-  const m = /^#token=([A-Za-z0-9_-]+)$/.exec(location.hash);
-  if (!m) return false;
-  localStorage.setItem(TOKEN_KEY, m[1]);
-  history.replaceState(null, "", location.pathname + location.search);
-  return true;
-}
-takeTokenFromLink();
+// What `fleet-agent token` prints is 43 characters of A-Z a-z 0-9 - _ . A
+// pasted token with anything else in it (a "smart" quote, a trailing ellipsis)
+// can never be right, and the browser refuses to send it as a header at all.
+const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 
 let pollTimers = [];
 
-function showLogin(message) {
+function stopPolling() {
   pollTimers.forEach(clearInterval);
   pollTimers = [];
+}
+
+function showLogin(message) {
+  stopPolling();
   $("app").classList.add("hidden");
   $("login").classList.remove("hidden");
   $("loginError").textContent = message || "";
   $("tokenInput").focus();
 }
 
+// Leave nothing sensitive in the hidden page: the wallet and access token
+// fields, the rendered command and the tables.
+function clearApp() {
+  for (const id of ["algo", "poolUrl", "worker", "walletPrimary", "walletSecondary", "accessToken"]) $(id).value = "";
+  $("result").textContent = "—";
+  $("minerHint").textContent = "";
+  $("minerSelect").replaceChildren();
+  document.querySelector("#gpuTable tbody").replaceChildren();
+  document.querySelector("#runningTable tbody").replaceChildren();
+  profiles = [];
+}
+
 function signOut() {
   localStorage.removeItem(TOKEN_KEY);
+  clearApp();
   showLogin("");
 }
 
@@ -40,6 +51,7 @@ async function api(url, opts = {}) {
   try { body = JSON.parse(text); } catch { body = text; }
   if (r.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
+    clearApp();
     showLogin("That token was not accepted. Run `fleet-agent token` on the rig to get the current one.");
     throw new Error("unauthorized");
   }
@@ -166,12 +178,44 @@ async function refreshRunning() {
 }
 
 async function showApp() {
+  stopPolling();
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
-  try { await refreshProfiles(); } catch { return; /* api() already showed the sign-in form */ }
+  try {
+    await refreshProfiles();
+  } catch (e) {
+    if (e.message !== "unauthorized") showLogin("Could not load the agent: " + e.message);
+    return; // a 401 has already shown the sign-in form
+  }
   refreshGPUs();
   refreshRunning();
   pollTimers = [setInterval(refreshGPUs, 5000), setInterval(refreshRunning, 5000)];
+}
+
+// Check a pasted token before keeping it, so a typo never leaves a bad token
+// stored and a half-working page behind.
+async function signIn(tok) {
+  if (!TOKEN_RE.test(tok)) {
+    showLogin("That does not look like an access token. Run `fleet-agent token` and paste exactly what it prints.");
+    return;
+  }
+  let r;
+  try {
+    r = await fetch("/profiles", { headers: { Authorization: "Bearer " + tok } });
+  } catch (e) {
+    showLogin("Could not reach the agent: " + e.message);
+    return;
+  }
+  if (r.status === 401) {
+    showLogin("That token was not accepted. Run `fleet-agent token` on the rig to get the current one.");
+    return;
+  }
+  if (!r.ok) {
+    showLogin("The agent answered " + r.status + " " + r.statusText);
+    return;
+  }
+  localStorage.setItem(TOKEN_KEY, tok);
+  showApp();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -179,18 +223,12 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     const tok = $("tokenInput").value.trim();
     $("tokenInput").value = "";
-    if (!tok) return;
-    localStorage.setItem(TOKEN_KEY, tok);
-    showApp();
+    signIn(tok);
   });
   $("signOut").addEventListener("click", signOut);
   $("minerSelect").addEventListener("change", describeMiner);
   $("renderBtn").addEventListener("click", renderSheet);
   $("applyBtn").addEventListener("click", applySheet);
-
-  // Opening a sign-in link in a tab that already has this page changes only the
-  // fragment, so watch for that too.
-  window.addEventListener("hashchange", () => { if (takeTokenFromLink()) showApp(); });
 
   if (localStorage.getItem(TOKEN_KEY)) showApp();
   else showLogin("");
