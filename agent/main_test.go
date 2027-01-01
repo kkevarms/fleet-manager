@@ -16,11 +16,16 @@ import (
 )
 
 // TestMain lets the tests start the real agent: the test binary re-runs itself
-// as the agent when FLEET_AGENT_AS_MAIN is set.
+// as the agent when FLEET_AGENT_AS_MAIN is set, and as a program that only runs
+// (see standInProgram) when FLEET_TEST_STAND_IN is.
 func TestMain(m *testing.M) {
 	if os.Getenv("FLEET_AGENT_AS_MAIN") == "1" {
 		main()
 		return
+	}
+	if os.Getenv(standInVar) == "1" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
@@ -170,12 +175,19 @@ func (a *runningAgent) waitForLog(t *testing.T, want string) {
 // startAgent runs the real agent as a separate process on a free port.
 func startAgent(t *testing.T, listen string) *runningAgent {
 	t.Helper()
+	return startAgentIn(t, listen, privateTempDir(t))
+}
+
+// startAgentIn is startAgent with a data folder of the caller's choosing, so a
+// test can start the agent again on the same folder.
+func startAgentIn(t *testing.T, listen, dataDir string) *runningAgent {
+	t.Helper()
 	skipOnWindows(t)
 	cmd := exec.Command(os.Args[0], "run")
 	cmd.Env = append(os.Environ(),
 		"FLEET_AGENT_AS_MAIN=1",
 		"FLEET_AGENT_ADDR="+listen,
-		"FLEET_AGENT_DATA="+privateTempDir(t),
+		"FLEET_AGENT_DATA="+dataDir,
 	)
 	pipe, err := cmd.StderrPipe()
 	if err != nil {

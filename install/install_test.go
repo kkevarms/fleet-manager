@@ -680,6 +680,20 @@ func TestHubThenRigEndToEnd(t *testing.T) {
 	if v, err := exec.Command(filepath.Join(s.bin, "fleet-agent"), "version").Output(); err != nil || strings.TrimSpace(string(v)) != "fleet-agent v9.9.10" {
 		t.Errorf("installed version after update: %q %v", v, err)
 	}
+	if !strings.Contains(up, "no saved plan") {
+		t.Errorf("an agent with nothing saved cannot promise to start its miner again:\n%s", up)
+	}
+	s.noLeftovers()
+
+	// 6b. once the agent has saved a plan, the update says it will start it again
+	if err := os.WriteFile(filepath.Join(s.agentData, "plan.json"), []byte(`{"v":1,"miners":{}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.baseURL = "file://" + release(t, "v9.9.11")
+	up2 := s.mustRun("agent")
+	if !strings.Contains(up2, "A miner it started stops with it") || !strings.Contains(up2, "from its saved plan") || strings.Contains(up2, "no saved plan") {
+		t.Errorf("update with a saved plan:\n%s", up2)
+	}
 	s.noLeftovers()
 
 	// 7. uninstall keeps the data; --purge removes it
@@ -687,7 +701,7 @@ func TestHubThenRigEndToEnd(t *testing.T) {
 	if exists(filepath.Join(s.bin, "fleet-agent")) || exists(filepath.Join(s.units, "fleet-agent.service")) {
 		t.Error("uninstall left the program or its service")
 	}
-	if !exists(filepath.Join(s.agentData, "hub.json")) || !strings.Contains(un, "Kept your data") {
+	if !exists(filepath.Join(s.agentData, "hub.json")) || !exists(filepath.Join(s.agentData, "plan.json")) || !strings.Contains(un, "Kept your data") || !strings.Contains(un, "plan.json") {
 		t.Errorf("uninstall without --purge must keep the data:\n%s", un)
 	}
 	s.mustRun("uninstall", "agent", "--purge")

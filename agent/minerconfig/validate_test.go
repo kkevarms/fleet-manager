@@ -287,3 +287,28 @@ func TestLoadDirKeepsGoodProfilesAndNamesTheBadOnes(t *testing.T) {
 		t.Error("the hostile profile was loaded")
 	}
 }
+
+func TestUsedInputsListsEveryFieldTheTemplatesMention(t *testing.T) {
+	p := MinerProfile{ID: "t", DisplayName: "T", Invocation: "cli_args", Binary: "t",
+		ArgsTemplate: []string{"-w", "{{.Wallet.Primary}}", "{{if .Wallet.Secondary}}", "--w2", "{{.Wallet.Secondary}}", "{{end}}", "{{if .Worker}}{{.Algo}}{{end}}"}}
+	got := p.UsedInputs()
+	for _, want := range []string{"wallet.primary", "wallet.secondary", "worker", "algo"} {
+		if !got[want] {
+			t.Errorf("%s is used by the templates but not listed: %v", want, got)
+		}
+	}
+	for _, not := range []string{"wallet.access_token", "pool_url"} {
+		if got[not] {
+			t.Errorf("%s is not used by the templates but was listed: %v", not, got)
+		}
+	}
+	cfg := MinerProfile{ID: "c", DisplayName: "C", Invocation: "config_file", ConfigFile: "c.json",
+		ConfigPatchTemplate: map[string]string{"a.b": "{{.Wallet.AccessToken}}"}}
+	if got := cfg.UsedInputs(); !got["wallet.access_token"] || len(got) != 1 {
+		t.Errorf("config patch templates: %v", got)
+	}
+	var none MinerProfile
+	if got := none.UsedInputs(); len(got) != 0 {
+		t.Errorf("a profile without templates uses nothing: %v", got)
+	}
+}

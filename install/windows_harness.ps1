@@ -328,6 +328,7 @@ try {
     $up = Capture { Install-FleetProgram 'agent' '' 'latest' $true }
     Check ($up -match 'Updating fleet-agent v9.9.9 to v9.9.10') 'agent: update announces the versions'
     Check ($up -match 'A miner it started stops with it') 'agent: update warns that the miner stops'
+    Check ($up -match 'no saved plan') 'agent: an agent with nothing saved cannot promise to start its miner again'
     Check ((LogCount '^stop Fleet Manager agent') -eq $agentStops + 1) 'agent: update stopped the agent once, before replacing it'
     Check ((Invoke-Program $agentExe @('version')).Text -eq 'fleet-agent v9.9.10') 'agent: the new program is in place'
     Check (Test-Path (Join-Path $agentData 'hub.json')) 'agent: the update kept the pairing'
@@ -337,8 +338,10 @@ try {
     $bytes = [IO.File]::ReadAllBytes($agentExe) + [byte[]](0)
     [IO.File]::WriteAllBytes($agentExe, $bytes)
     $startsBefore = LogCount '^start Fleet Manager agent'
+    [IO.File]::WriteAllText((Join-Path $agentData 'plan.json'), "{`"v`":1,`"miners`":{}}`n")
     $swap = Capture { Install-FleetProgram 'agent' '' 'latest' $true }
     Check ($swap -match 'Updating fleet-agent v9.9.10 to v9.9.10') 'agent: same version with different bytes is replaced'
+    Check ($swap -match 'from its saved plan' -and $swap -notmatch 'no saved plan') 'agent: with a saved plan the update says the miner starts again'
     Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $agentExe).Hash -eq $assetHash) 'agent: the replaced program is the release one'
     Check ((LogCount '^start Fleet Manager agent') -eq $startsBefore + 1) 'agent: a replaced program is started again'
     $env:FLEET_BASE_URL = "file://$Release"
@@ -380,7 +383,7 @@ try {
     $unregBefore = LogCount '^unregister Fleet Manager agent'
     $un = Capture { Uninstall-Fleet 'agent' $false }
     Check ((LogCount '^stop Fleet Manager agent') -eq $stopsBefore + 1) 'uninstall stops the program before removing it'
-    Check (-not (Test-Path $agentExe) -and (Test-Path $agentData) -and $un -match 'Kept your data') 'uninstall keeps the data'
+    Check (-not (Test-Path $agentExe) -and (Test-Path $agentData) -and $un -match 'Kept your data' -and $un -match 'plan\.json') 'uninstall keeps the data and names the saved plan'
     Check ((LogCount '^unregister Fleet Manager agent') -eq $unregBefore + 1) 'uninstall removes the startup task'
     $other = Join-Path $Root 'ProgramData/Precious'
     New-Item -ItemType Directory -Path $other | Out-Null

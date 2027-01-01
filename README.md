@@ -100,8 +100,9 @@ scripts and configs — never invented syntax.
   download: miners are placed in their folder by hand for now.
 - No hosted relay (the protocol is built so one is just a hub at another
   address, see Hub security model).
-- A miner does not start again by itself after a reboot or an agent update: the
-  agent does not remember the plan. Start mining again from the dashboard.
+- A miner that crashes while the agent is running is not restarted: the agent
+  starts what it was told to mine after the agent itself restarts (a reboot, an
+  update), not after a miner's own crash. Supervising miners is not built yet.
 - The hub shows live status and runs three commands. History, alerts,
   profitability and overclock presets are not built.
 
@@ -144,6 +145,30 @@ privileged user, so it is closed by default:
   root agent that includes group-write; root-owned files are always trusted).
   Logs are mode 0600, config rewrites are atomic and keep their existing mode,
   and `FLEET_AGENT_*` settings are not passed on to miners.
+- **Mining comes back after a restart.** When the agent starts a miner it writes
+  the request down in `<data>/plan.json` (mode 0600, refused if others can read
+  it or it is a link): only what that miner uses, which can include a wallet
+  address and a pool access token, so treat it like `agent.token`. After the
+  agent starts again (a reboot, a power cut, an update) it reads the file and
+  starts the miners in it once the rig has had ten seconds to bring up its GPU
+  driver, going through every check an apply from the dashboard goes through, so
+  a file that was edited can do no more than a request could. A miner counts as
+  resumed once it has stayed up for 30 seconds; one that is not installed yet or
+  stops sooner is tried again after 20 s, 40 s, 90 s and 3 min, and then left
+  for the next start. Keeping a miner alive after that is not built: one that
+  crashes later stays down. **Stop** on the dashboard (which lists a miner that
+  is waiting to start again, and cancels it) or from the hub removes it from the
+  file, a plan from the hub replaces it, and deleting the file cancels it. A
+  miner applied from the dashboard is added to the miners still running and
+  replaces ones that were only waiting or had stopped. A miner already running
+  outside the agent (started by hand, or left over after the agent was killed)
+  is left alone on Linux and tried again later (it must be the miner program
+  itself: one run through a wrapper script is not recognised); elsewhere the agent cannot
+  tell, so do not start the same miner by hand on a rig whose agent has a plan.
+  A file the agent cannot trust (damaged, from a newer agent, readable by
+  others) is moved to `plan.json.unreadable`, kept private, and logged; a miner
+  the agent only configures (qli) is never in the file. `fleet-agent leave`
+  keeps the plan: the rig still mines after a restart.
 - **Operations**: `nvidia-smi` calls time out after 10 s and run one at a time,
   rejected requests are logged at most once per 10 s with the path quoted, and
   every change to the rig is logged as an `audit:` line (never a wallet, token
@@ -168,8 +193,9 @@ Known gaps (each one is on the roadmap, not hidden):
   tested on a real Windows machine yet.
 - A miner the agent started keeps running if you stop the agent by hand, and a
   restarted agent does not find it again (as a systemd service the miners stop
-  with the agent). Supervising and re-adopting miners is not built yet, and the
-  installer does not do it.
+  with the agent). The restarted agent starts the miner again from `plan.json`
+  (see above) and, on Linux, leaves one it can see running alone; it does not
+  take over a running miner or watch it.
 
 ## Hub security model
 
@@ -314,8 +340,10 @@ What each installer does, and no more:
   `; exit $LASTEXITCODE` after it, so a failure is the script's exit code.
 - Running it again updates in place and restarts the service only if something
   changed. **Restarting the agent stops a miner it started** (the service owns
-  its processes); the installer says so, and mining has to be started again from
-  the dashboard.
+  its processes); the installer says so. The new agent starts it again from its
+  saved plan after a few seconds. An agent from before this feature has no saved
+  plan, so after the first update to this version start mining once from the
+  dashboard.
 - `--join` pairs a rig, also one that is paired already: that is how a rig the
   hub has forgotten (removed, or its hub rebuilt) gets back in, with a new code
   from **Add a rig**. The old pairing is replaced; remove the rig on the old hub

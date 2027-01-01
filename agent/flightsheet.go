@@ -167,7 +167,9 @@ func (s *server) handleApply(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	s.minerMu.Lock()
 	out, err := s.applySheet(req, "from "+remoteHost(r))
+	s.minerMu.Unlock()
 	if err != nil {
 		writeError(w, err)
 		return
@@ -243,14 +245,24 @@ func (s *server) runSheet(ps *preparedSheet, who string) (map[string]any, error)
 	}
 }
 
-// applySheet validates and applies a flight sheet. Both the local web page and
-// the hub go through it, so a plan gets the same checks whichever way it comes.
+// applySheet validates and applies a flight sheet, and for a miner the agent
+// starts, writes it down so the miner is started again after a restart. The
+// caller holds minerMu.
 func (s *server) applySheet(req FlightSheetRequest, who string) (map[string]any, error) {
 	ps, err := s.prepareSheet(req)
 	if err != nil {
 		return nil, err
 	}
-	return s.runSheet(ps, who)
+	out, err := s.runSheet(ps, who)
+	if err != nil {
+		return nil, err
+	}
+	if ps.res.Mode == "cli_args" {
+		if note := s.rememberPlan(req); note != "" {
+			out["resume_warning"] = note
+		}
+	}
+	return out, nil
 }
 
 func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
@@ -265,13 +277,49 @@ func (s *server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "stop miner=%s", req.Miner)
-	if err := stopMinerProcess(req.Miner); err != nil {
-		writeError(w, err)
+	s.minerMu.Lock()
+	defer s.minerMu.Unlock()
+	stopErr := stopMinerProcess(req.Miner)
+	// A stop is a decision that the miner should not come back, also when it was
+	// not running (it died, or has not been started again yet) or could not be
+	// killed from here. The kill goes first so a slow disk cannot delay it.
+	removed, note := s.forgetPlan(req.Miner)
+	out := map[string]any{"ok": true}
+	if note != "" {
+		out["resume_warning"] = note
+	}
+	switch {
+	case stopErr == nil:
+	case removed && isConflict(stopErr):
+		// Nothing to kill, but the plan was cancelled: that is what was asked.
+		out["note"] = req.Miner + " was not running; it will not be started again after a restart"
+	default:
+		writeError(w, stopErr)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, out)
 }
 
+func isConflict(err error) bool {
+	var he *httpx.Error
+	return errors.As(err, &he) && he.Status == http.StatusConflict
+}
+
+// handleRunning lists the miners this agent started, and the ones in the saved
+// plan that are not running (waiting to start again, or crashed and not yet
+// retried), so the dashboard offers a Stop button, which cancels them.
 func (s *server) handleRunning(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, listRunningMiners())
+	out := listRunningMiners()
+	if planned, err := s.plan.Planned(); err == nil {
+		have := map[string]bool{}
+		for _, m := range out {
+			have[m.Miner] = true
+		}
+		for _, name := range planned {
+			if !have[name] {
+				out = append(out, runningMiner{Miner: name, Planned: true})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

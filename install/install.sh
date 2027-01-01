@@ -657,7 +657,11 @@ install_agent() {
     fi
     if [ "$_restart" = yes ] && unit_active fleet-agent.service; then
       say ""
-      say "Restarting the agent. A miner it started stops with it; start it again from the dashboard."
+      if [ -f "$AGENT_DATA/plan.json" ]; then
+        say "Restarting the agent. A miner it started stops with it; the agent starts it again from its saved plan within a minute. If it does not, start it from the dashboard."
+      else
+        say "Restarting the agent. A miner it started stops with it, and this agent has no saved plan to start it again from: start it again from the dashboard."
+      fi
     fi
     start_service fleet-agent.service "$_restart"
     say ""
@@ -869,7 +873,7 @@ uninstall_cmd() {
         purge_dir "$AGENT_DATA" fleet-agent agent.token hub.json miners
         rm -f "$CONF_DIR/agent.env"
       else
-        say "Kept your data in $AGENT_DATA (miners, logs, pairing) and your settings in $CONF_DIR/agent.env. Add --purge to delete them."
+        say "Kept your data in $AGENT_DATA (miners, logs, pairing, and the saved plan plan.json that a reinstalled agent starts mining again) and your settings in $CONF_DIR/agent.env. Add --purge to delete them."
       fi
       say "Also remove this rig on the hub's dashboard, so its key stops working there."
       ;;
