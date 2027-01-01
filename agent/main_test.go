@@ -16,11 +16,16 @@ import (
 )
 
 // TestMain lets the tests start the real agent: the test binary re-runs itself
-// as the agent when FLEET_AGENT_AS_MAIN is set.
+// as the agent when FLEET_AGENT_AS_MAIN is set, and as a program that only runs
+// (see standInProgram) when FLEET_TEST_STAND_IN is.
 func TestMain(m *testing.M) {
 	if os.Getenv("FLEET_AGENT_AS_MAIN") == "1" {
 		main()
 		return
+	}
+	if os.Getenv(standInVar) == "1" {
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }

@@ -162,7 +162,8 @@ privileged user, so it is closed by default:
   miner applied from the dashboard is added to the miners still running and
   replaces ones that were only waiting or had stopped. A miner already running
   outside the agent (started by hand, or left over after the agent was killed)
-  is left alone on Linux and tried again later; elsewhere the agent cannot
+  is left alone on Linux and tried again later (it must be the miner program
+  itself: one run through a wrapper script is not recognised); elsewhere the agent cannot
   tell, so do not start the same miner by hand on a rig whose agent has a plan.
   A file the agent cannot trust (damaged, from a newer agent, readable by
   others) is moved to `plan.json.unreadable`, kept private, and logged; a miner

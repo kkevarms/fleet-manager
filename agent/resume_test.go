@@ -447,22 +447,16 @@ func TestResumeDoesNotStartASecondCopyOfAMinerRunningOutsideTheAgent(t *testing.
 		t.Skip("looks at /proc")
 	}
 	e := newTestEnv(t)
-	sleepPath, err := exec.LookPath("sleep")
-	if err != nil {
-		t.Skip("no sleep binary")
-	}
-	data, err := os.ReadFile(sleepPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, data := standInProgram(t)
 	binary := filepath.Join(e.layout.MinersDir, "onezero", "onezerominer")
 	if err := os.WriteFile(binary, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	orphan := exec.Command(binary, "30")
+	orphan := exec.Command(binary)
 	orphan.Dir = filepath.Dir(binary)
+	orphan.Env = standInEnv()
 	if err := orphan.Start(); err != nil {
-		t.Skipf("cannot run a copy of sleep here: %v", err)
+		t.Fatalf("cannot run the stand-in miner: %v", err)
 	}
 	t.Cleanup(func() { orphan.Process.Kill(); orphan.Wait() })
 

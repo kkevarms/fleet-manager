@@ -153,3 +153,23 @@ func privateTempDir(t *testing.T) string {
 	}
 	return dir
 }
+
+const standInVar = "FLEET_TEST_STAND_IN"
+
+// standInProgram is a program that keeps running under whatever name it is
+// copied to: the test binary itself, started with standInEnv. A copy of
+// /bin/sleep will not do: where coreutils is one multi-call program (Ubuntu
+// 26.04) it exits at once under any other name.
+func standInProgram(t *testing.T) (path string, data []byte) {
+	t.Helper()
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err = os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	return path, data
+}
+
+func standInEnv() []string { return append(os.Environ(), standInVar+"=1") }
